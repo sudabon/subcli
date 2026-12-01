@@ -6,7 +6,7 @@ const (
 	urlAnthropicLegal   = "https://code.claude.com/docs/en/legal-and-compliance"
 	urlOpenAIAuth       = "https://developers.openai.com/codex/auth"
 	urlAntigravityFAQ   = "https://antigravity.google/docs/faq"
-	urlAntigravityForum = "https://discuss.ai.google.dev/t/supported-gemini-subscription-access-for-a-third-party-vs-code-extension/189889/2"
+	urlAntigravityTerms = "https://antigravity.google/terms/"
 )
 
 type matrixKey struct {
@@ -65,42 +65,21 @@ var policyMatrix = map[matrixKey]matrixRule{
 	{"codex", provider.AuthAPIKey, OpChain}:   {Allow: true},
 
 	// agy (subscription)
-	{"agy", provider.AuthSubscription, OpLogin}: {
-		Allow:            true,
-		RequireDirectTTY: true,
-		DocURL:           urlAntigravityFAQ,
-	},
-	{"agy", provider.AuthSubscription, OpOpen}: {
-		Allow:            true,
-		RequireDirectTTY: true,
-		DocURL:           urlAntigravityFAQ,
-	},
-	{"agy", provider.AuthSubscription, OpRun}: {
-		Allow:  false,
-		Reason: "agy のサブスクリプション認証（Google AI Pro/Ultra）ではヘッドレス実行（run）は許可されていません。Google AI Studio の API キー（auth=\"api_key\"）を利用してください。",
-		DocURL: urlAntigravityFAQ,
-	},
-	{"agy", provider.AuthSubscription, OpResume}: {
-		Allow:  false,
-		Reason: "agy のサブスクリプション認証（Google AI Pro/Ultra）ではセッション継続（resume）は許可されていません。Google AI Studio の API キー（auth=\"api_key\"）を利用してください。",
-		DocURL: urlAntigravityFAQ,
-	},
-	{"agy", provider.AuthSubscription, OpCompare}: {
-		Allow:  false,
-		Reason: "agy のサブスクリプション認証（Google AI Pro/Ultra）は並列比較（compare）に参加できません。Google AI Studio の API キー（auth=\"api_key\"）を利用してください。",
-		DocURL: urlAntigravityForum,
-	},
-	{"agy", provider.AuthSubscription, OpChain}: {
-		Allow:  false,
-		Reason: "agy のサブスクリプション認証（Google AI Pro/Ultra）は AI 間連携（chain）に参加できません。Google AI Studio の API キー（auth=\"api_key\"）を利用してください。",
-		DocURL: urlAntigravityForum,
-	},
+	// Updated per https://antigravity.google/terms/ and https://antigravity.google/docs/faq (2026-12-01):
+	// running the unmodified Antigravity CLI through supported interfaces (interactive, headless,
+	// or invoked from another harness) is permitted.
+	{"agy", provider.AuthSubscription, OpLogin}:   {Allow: true},
+	{"agy", provider.AuthSubscription, OpOpen}:    {Allow: true},
+	{"agy", provider.AuthSubscription, OpRun}:     {Allow: true},
+	{"agy", provider.AuthSubscription, OpResume}:  {Allow: true},
+	{"agy", provider.AuthSubscription, OpCompare}: {Allow: true},
+	{"agy", provider.AuthSubscription, OpChain}:   {Allow: true},
 
 	// agy (api_key)
 	{"agy", provider.AuthAPIKey, OpLogin}: {
 		Allow:  false,
 		Reason: "agy の API キーモード（auth=api_key）では公式サブスクリプションログインは不要です。Google AI Studio の API キー環境変数を設定するか、auth=\"subscription\" に変更してください。",
-		DocURL: urlAntigravityFAQ,
+		DocURL: urlAntigravityTerms,
 	},
 	{"agy", provider.AuthAPIKey, OpOpen}:    {Allow: true},
 	{"agy", provider.AuthAPIKey, OpRun}:     {Allow: true},

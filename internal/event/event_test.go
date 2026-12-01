@@ -48,6 +48,18 @@ func TestEvent_JSONRoundTrip(t *testing.T) {
 			},
 		},
 		{
+			name: "tool error",
+			ev: event.Event{
+				Provider:  "agy",
+				Kind:      event.ToolResult,
+				ToolName:  "write_file",
+				Text:      "permission denied",
+				ToolError: "permission denied",
+				Raw:       json.RawMessage("null"),
+				At:        ts,
+			},
+		},
+		{
 			name: "usage with cost",
 			ev: event.Event{
 				Provider: "claude",
@@ -91,6 +103,9 @@ func TestEvent_JSONRoundTrip(t *testing.T) {
 			}
 			if got.SessionID != tc.ev.SessionID || got.Text != tc.ev.Text || got.ToolName != tc.ev.ToolName {
 				t.Errorf("field mismatch: got %+v, want %+v", got, tc.ev)
+			}
+			if got.ToolError != "" {
+				t.Errorf("tool error display detail was serialized separately: %s", data)
 			}
 			if string(got.Raw) != string(tc.ev.Raw) {
 				t.Errorf("Raw = %s, want %s", string(got.Raw), string(tc.ev.Raw))

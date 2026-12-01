@@ -150,6 +150,7 @@ func RunChain(
 		}
 		checkReq := s.Request
 		checkReq.Prompt = "validate"
+		checkReq.Auth = s.Auth
 		if _, err := s.Provider.HeadlessArgv(checkReq); err != nil {
 			return nil, fmt.Errorf("ステップ %d (%s) の引数が不正です: %w", i+1, s.Provider.ID(), err)
 		}

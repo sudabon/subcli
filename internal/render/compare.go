@@ -22,14 +22,14 @@ const (
 
 // CompareColumn holds one provider's completed output for compare TTY rendering.
 type CompareColumn struct {
-	Index    int
-	Provider string
-	Auth     provider.AuthMode
-	Text     string
-	Tools    []string
-	Usage    *event.UsageInfo
-	ExitCode int
-	ErrText  string
+	Index     int
+	Provider  string
+	Auth      provider.AuthMode
+	Text      string
+	ToolLines []string
+	Usage     *event.UsageInfo
+	ExitCode  int
+	ErrText   string
 }
 
 // CompareFormatOptions configures side-by-side vs stacked compare rendering.
@@ -260,10 +260,7 @@ func renderCompareSideBySide(w io.Writer, cols []CompareColumn, headers []string
 }
 
 func buildColumnLines(c CompareColumn) []string {
-	var lines []string
-	for _, t := range c.Tools {
-		lines = append(lines, "tool: "+t)
-	}
+	lines := append([]string(nil), c.ToolLines...)
 	if c.Text != "" {
 		normalized := strings.ReplaceAll(c.Text, "\r\n", "\n")
 		normalized = strings.TrimRight(normalized, "\n")
@@ -318,15 +315,6 @@ func providerLabel(prov string, seq int, numbered bool, color bool) string {
 		code = "\x1b[37m" // white
 	}
 	return code + label + "\x1b[0m"
-}
-
-// SummarizeToolEvent formats a tool_call event into a concise single-line summary.
-func SummarizeToolEvent(ev event.Event) string {
-	summary := summarizeToolInput(ev.ToolInput)
-	if summary != "" {
-		return fmt.Sprintf("%s (%s)", ev.ToolName, summary)
-	}
-	return ev.ToolName
 }
 
 func displayWidth(s string) int {

@@ -14,17 +14,16 @@
 | 機能 / コマンド | 説明 | `claude` (Claude Pro/Max 等) | `codex` (ChatGPT Plus/Pro 等) | `agy` (Google AI Pro/Ultra) |
 | --- | --- | :---: | :---: | :---: |
 | `doctor` | 公式 CLI の検出・バージョン・ログイン状態・規約確認日の診断 | ✅ | ✅ | ✅ |
-| `login` | 各公式 CLI の正規ログイン画面を起動 | ✅ | ✅ | ✅ ※1 |
-| `open` | 各公式 CLI の対話 TUI を起動（Unix はプロセス置換・`.subcli/memory` 自動連携） | ✅ | ✅ | ✅ ※1 |
+| `login` | 各公式 CLI の正規ログイン画面を起動 | ✅ | ✅ | ✅ |
+| `open` | 各公式 CLI の対話 TUI を起動（Unix はプロセス置換・`.subcli/memory` 自動連携） | ✅ | ✅ | ✅ |
 | `memory` | リポジトリローカル共有メモリ（`.subcli/memory`、`.gitignore` 対象）の管理 | ✅ | ✅ | ✅ |
-| `run` | 非対話（ヘッドレス）で単発プロンプトを実行 | ✅ | ✅ | ❌ ※2 |
-| `resume` | 保存済みローカルセッション ID から会話を継続 | ✅ | ✅ | ❌ ※2 |
-| `sessions` | 保存済みセッションの一覧・詳細表示・削除 | ✅ | ✅ | — |
-| `compare` | 同じプロンプトを複数プロバイダへ並列実行して比較 | ✅ | ✅ | ❌ ※2 |
-| `chain` | 前段の出力を次段の入力へ渡す 2〜3 段の直列連携 | ✅ | ✅ | ❌ ※2 |
+| `run` | 非対話（ヘッドレス）で単発プロンプトを実行 | ✅ | ✅ | ✅ ※1 |
+| `resume` | 保存済みローカルセッション ID から会話を継続 | ✅ | ✅ | ✅ ※1 |
+| `sessions` | 保存済みセッションの一覧・詳細表示・削除 | ✅ | ✅ | ✅ |
+| `compare` | 同じプロンプトを複数プロバイダへ並列実行して比較 | ✅ | ✅ | ✅ ※1 |
+| `chain` | 前段の出力を次段の入力へ渡す 2〜3 段の直列連携 | ✅ | ✅ | ✅ ※1 |
 
-- **※1**: `agy`（サブスク）の `login` / `open` は、**対話ターミナルから人間が直接起動した場合（標準入力・標準出力がともに TTY で、他の AI エージェント配下でないことを確認できた場合）**のみ許可されます。Claude Code や Codex のシェルツール内から実行した場合は自動的に拒否されます。
-- **※2**: Google Antigravity のコンシューマー向けサブスクリプションでは、外部ツールからのヘッドレスラップや他 AI との自動連携が規約上の制限対象となるため、`subcli` 側で実行前に拒否します。なお、`auth = "api_key"` に切り替えても、`agy` のヘッドレス実行（`run` / `resume` / `compare` / `chain`）はアルファ版では未実装のため利用できません（「`agy` はヘッドレス実行に対応していません」というエラーになります）。
+- **※1**: `agy` のヘッドレス実行（`run` / `resume` / `compare` / `chain`）は `auth = "subscription"` / `auth = "api_key"` の双方に対応しており、公式 `agy` CLI **`1.5.20` 以上**が必要です。詳細は [§3.4.1 `agy` のヘッドレス実行に関する仕様と注意点](#341-agy-のヘッドレス実行に関する仕様と注意点) を参照してください。
 
 ---
 
@@ -77,7 +76,7 @@ subcli doctor
 ```bash
 subcli login claude   # claude auth login を起動
 subcli login codex    # codex login を起動
-subcli login agy      # agy 対話サインインを起動（直接 TTY のみ）
+subcli login agy      # agy 対話サインインを起動
 ```
 
 ---
@@ -105,7 +104,7 @@ subcli open claude -- --model sonnet
 subcli open codex -- -m o3
 ```
 
-> **安全ガード**: `--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグは `open` の追加引数に含めても拒否されます。
+> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。一方、`open` は公式 CLI を直接起動する薄いランチャーであり、`run` / `resume` / `compare` / `chain` 向けのヘッドレス安全策（バージョン確認、`--perm` による `read-only` 強制、soft-deny 検知、接続先・認証経路系環境変数の除去）は適用されません（3 プロバイダ共通）。
 
 ---
 
@@ -170,17 +169,18 @@ subcli memory import claude --source /path/to/memory
 
 ### 3.4 `subcli run <provider> [flags] "<prompt>"` — ヘッドレス単発実行
 
-`claude` または `codex` を非対話モードで 1 回実行し、正規化された結果を表示します。実行に成功するとローカルのセッション ID が自動保存され、標準エラー出力に `session: <id>` と表示されます。
+`claude`・`codex`・`agy` を非対話モードで 1 回実行し、正規化された結果を表示します。実行に成功するとローカルのセッション ID が自動保存され、標準エラー出力に `session: <id>` と表示されます。
 
 ```bash
 # 読み取り専用（既定: --perm read-only）で要約を依頼
 subcli run claude "README.md の内容を 3 行で要約して"
+subcli run agy "README.md の内容を 3 行で要約して"
 
 # 編集許可モード・モデル・作業ディレクトリを指定して実行
 subcli run codex --perm edit --model o3 --cwd ./myproject "ユニットテストを追加して"
 
 # 機械処理向けに正規化イベントを JSONL 形式で出力
-subcli run claude --json "このプロジェクトの構成を説明して"
+subcli run agy --json "このプロジェクトの構成を説明して"
 
 # セッション履歴に保存せず使い捨てで実行
 subcli run claude --no-store "Go の context.WithTimeout の使い方を簡潔に教えて"
@@ -198,6 +198,23 @@ subcli run claude --no-store "Go の context.WithTimeout の使い方を簡潔�
 | `--timeout <duration>` | `30m` | 実行タイムアウト（例: `5m`, `90s`） |
 
 > **補足**: サブスクリプションモード実行時のコスト表示には「参考値（実際の請求ではありません）」と明記されます。実行中に `Ctrl+C` を押すと、子プロセスグループへ `SIGINT` →（5 秒後）`SIGTERM` →（5 秒後）`SIGKILL` の順で安全に停止します。Windows では子プロセスを Job Object にまとめ、`CTRL_BREAK` を送って 5 秒以内に終了しなければ Job Object ごと強制終了します。
+
+#### 3.4.1 `agy` のヘッドレス実行に関する仕様と注意点
+
+- **最低対応バージョン（`1.5.20` 以上）**: `run` / `resume` / `compare` / `chain` で `agy` を使用する場合、実際に起動する解決済み `agy` バイナリの `--version` を時間上限付きで事前確認します。`1.5.20` 未満・バージョン判定不能・確認失敗の場合は、他のプロバイダ（`claude` / `codex`）も含めて依頼を開始せずにエラー終了します。
+- **`read-only` / `edit` の権限制御と拒否時の扱い**:
+  - `--perm read-only`（既定）では `--mode plan`・`--disable-slash-commands` に加え、呼び出し単位の `--settings` で `toolPermission: "request-review"`、`allowNonWorkspaceAccess: false`、`permissions.deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]` を適用します。実測の `Deny > Ask > Allow` 優先規則により、ユーザーの保存済み設定に `permissions.allow` があってもワークスペースへの書き込み・シェル実行・MCP・URL 実行を拒否しつつ、`read_file` による読み取りを許可します（既存の `deny` / `ask` ルールも有効です）。対応バージョンを確認できない場合や、この `--settings` を構築できない場合は依頼の開始前にエラーになります。
+  - `--perm edit` では `--mode accept-edits` と `toolPermission: "request-review"`・`allowNonWorkspaceAccess: false` を指定し、ワークスペース内の編集を許可しつつ、保存済み設定の確認一括省略プリセット（`always-proceed` 等）の継承を防ぎます。`--mode auto` や `--dangerously-skip-permissions` は一切生成しません。
+- **認証モード別の経路とヘッドレス実行時の接続先**:
+  - `auth = "subscription"` では呼び出し単位の `--settings` に `"modelProvider":""` を設定して公式アカウント経路を選択し、子プロセス環境から `GEMINI_API_KEY` / `GOOGLE_API_KEY` を除去します（`~/.gemini/antigravity-cli/settings.json` は読み書きしません）。事前に `subcli login agy` でログイン済みであることを前提とします。
+  - `auth = "api_key"` では `--settings` に `"modelProvider":"gemini"` を設定し、設定ファイルの `api_key_env`（既定 `GEMINI_API_KEY`）の値を子プロセスの `GEMINI_API_KEY` として渡します（`GOOGLE_API_KEY` は除去）。
+  - いずれのモードでも、認証経路・接続先・親会話選択を上書きする環境変数（`GOOGLE_GEMINI_BASE_URL`、`AGY_ADC_AUTH`、`AGY_ACCOUNT`、`AGY_BUSINESS_PAYGO_TIER`、`ANTIGRAVITY_*`）をヘッドレス起動時に除去し、Gemini API モードでは Google の既定エンドポイントのみを使用します。
+- **出力表示と終端検証**:
+  - テキスト出力ではツール呼び出し（`tool_call`）を 1 行に要約し、失敗したツール結果は `tool error` として表示します。応答本文には終端 `result.response` の最終応答を使い、応答完了時に 1 回表示します。
+  - 終了コード `0` でも終端 `result` が欠落・不正、または `resume` 時の会話 ID が一致しない場合は終了コード `1` で失敗とし、新規セッション保存や `chain` 後続段の起動は行いません。
+- **soft-deny の挙動**:
+  - ヘッドレス実行中に承認が必要なツール操作（`Ask` 判定の `run_command` やワークスペース外への書き込み等）が試みられると、`agy` は操作を自動拒否（soft-deny）して実行を継続し、終了コード `0` で終了します（通知は stderr のみに出力されます）。
+  - `subcli` は stderr 読み取り時に soft-deny 通知を検出し、後続出力で 64KB 診断バッファから押し出された場合も含めて `run` / `resume` / `compare` / `chain` の標準エラー出力に警告を表示します。`--json` の標準出力（JSONL）および終了コードには影響しません。
 
 ---
 
@@ -238,21 +255,21 @@ subcli resume a1b2c3d4e5 --perm edit "提案してくれた修正を実装して
 同じプロンプトを複数プロバイダへ同時に投げ、結果を並べて比較します。端末幅が 100 桁以上のときは横並び、100 桁未満またはパイプ出力時は縦積みで表示されます。
 
 ```bash
-# claude と codex の回答を並列取得して並べて比較
-subcli compare --providers claude,codex "この設計のボトルネックと改善案を挙げて"
+# claude・codex・agy の回答を並列取得して並べて比較
+subcli compare --providers claude,codex,agy "この設計のボトルネックと改善案を挙げて"
 
 # JSONL 形式でイベントを出力（プロバイダ名・インデックス付き）
 subcli compare --providers claude,codex --json "エラーハンドリングの方針を提案して"
 ```
 
 #### 主なフラグ
-- `--providers <p1,p2,...>`（必須）: 比較対象プロバイダのカンマ区切りリスト（例: `claude,codex`）
+- `--providers <p1,p2,...>`（必須）: 比較対象プロバイダのカンマ区切りリスト（例: `claude,codex,agy`）
 - `--model` / `--cwd` / `--perm` / `--json` / `--timeout`（`run` と同様）
 
 #### 動作の特徴
 - プロバイダごとに設定ファイル上の `max_concurrency`（既定 `2`）を厳守して並列数を制限します。
 - 片方のプロバイダが失敗しても、他方の結果は最後まで取得して表示します（全体終了コードは非 0）。
-- 参加者に `agy`（サブスク）など許可されないプロバイダが含まれている場合、**実行前に全体を拒否**し、他のプロバイダも一切起動しません。
+- 参加者にヘッドレス未対応またはポリシー不許可のプロバイダが含まれている場合、**実行前に全体を拒否**し、他のプロバイダも一切起動しません。
 
 ---
 
@@ -271,7 +288,7 @@ subcli chain \
 
 # 3 段連携（段ごとに異なる --then テンプレートを指定）
 subcli chain \
-  --steps claude,codex,claude \
+  --steps claude,agy,codex \
   --prompt "API 仕様案を作成して" \
   --then $'次の仕様案の問題点を指摘して:\n{{.Prev}}' \
   --then $'指摘を踏まえて最終版にまとめて:\n{{.Prev}}'
@@ -320,7 +337,7 @@ api_key_env = "CODEX_API_KEY"
 max_concurrency = 2
 
 [providers.agy]
-auth = "subscription"            # サブスク利用時は login / open のみ許可
+auth = "subscription"            # "subscription" | "api_key"
 api_key_env = "GEMINI_API_KEY"
 max_concurrency = 2
 ```
@@ -342,7 +359,7 @@ max_concurrency = 2
 
 `subcli` は以下の仕組みで規約違反や誤操作を防いでいます（詳細は [docs/COMPLIANCE.md](docs/COMPLIANCE.md) を参照）。
 
-1. **実行前ポリシーガード**: `login`・`open`・`run`・`resume`・`compare`・`chain` が子プロセス起動前に許可マトリクスを検査し、禁止操作は理由と公式参照 URL を表示して終了します。`agy`（サブスク）の `login` / `open` は、さらに実行コンテキスト（TTY / 他 AI エージェント配下検出）も検査します。
+1. **実行前ポリシーガード**: `login`・`open`・`run`・`resume`・`compare`・`chain` が子プロセス起動前に許可マトリクスを検査し、禁止操作は理由と公式参照 URL を表示して終了します。
 2. **認証情報への非接触**: 各公式 CLI の認証ファイルや OS キーチェーンには一切アクセスしません。
 3. **意図しない API 課金の防止**: `auth = "subscription"` 時は、シェルに `ANTHROPIC_API_KEY`・`OPENAI_API_KEY`・`GEMINI_API_KEY` などが設定されていても子プロセスへ渡しません。
 4. **危険フラグの遮断**: 権限確認をバイパスする危険フラグ（`--dangerously-skip-permissions` 等）はすべての経路で拒否します。
@@ -352,10 +369,10 @@ max_concurrency = 2
 
 ## 6. よくある質問・トラブルシューティング
 
-- **`拒否されました (open agy): 他の AI エージェント配下（検出理由: ...）からは agy（subscription）の open を実行できません`**
-  - Claude Code や Codex などのエージェントのターミナルツール内から `subcli open agy` / `subcli login agy` を実行すると規約保護のため拒否されます。ご自身の通常ターミナルから直接実行してください。
-- **`拒否されました (run agy): agy のサブスクリプション認証（Google AI Pro/Ultra）ではヘッドレス実行（run）は許可されていません`**
-  - 仕様どおりの規約ガードです。Antigravity サブスクは `subcli open agy`（対話起動）でご利用ください。
+- **`agy` のバージョン確認でエラーが表示される**
+  - 確認が失敗した場合は、エラーに含まれるタイムアウトや CLI の診断を確認してください。`1.5.20` 未満の場合は `agy update` などで公式 CLI を更新し、`subcli doctor` でバージョンを確認してください。
+- **`agy` 実行後に `soft-deny` の警告が表示される**
+  - ヘッドレス実行中に承認が必要なツール操作は自動拒否されます。必要な操作と対象に絞って、公式 `agy` CLI の設定の `permissions.allow` を確認してください。一致する `deny` / `ask` ルールは許可より優先され、`read-only` が指定する拒否ルールも優先されます。 [Antigravity CLI の権限制御](https://antigravity.google/docs/permissions/?tab=cli)
 - **公式 CLI が見つからないと表示される**
   - `subcli doctor` を実行し、対象の公式 CLI（`claude` / `codex` / `agy`）が `PATH` に通っているか確認してください。
 - **テストを実行したい**

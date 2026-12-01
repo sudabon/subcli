@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/sudabon/subcli/internal/config"
-	"github.com/sudabon/subcli/internal/event"
 	"github.com/sudabon/subcli/internal/policy"
 	"github.com/sudabon/subcli/internal/provider"
 	"github.com/sudabon/subcli/internal/render"
@@ -89,8 +88,8 @@ func newCompareCmd(deps *Deps) *cobra.Command {
 			}
 
 			baseEnv := deps.Environ()
-			targets := make([]runner.CompareTarget, 0, len(participants))
-			for _, p := range participants {
+			requests := make([]provider.RunRequest, len(participants))
+			for i, p := range participants {
 				if err := validateAPIKey(p.pcfg, baseEnv); err != nil {
 					return err
 				}
@@ -99,6 +98,7 @@ func newCompareCmd(deps *Deps) *cobra.Command {
 					Model:  model,
 					Cwd:    workDir,
 					Perm:   perm,
+					Auth:   p.pcfg.Auth,
 				}
 				if _, err := p.prov.HeadlessArgv(req); err != nil {
 					if errors.Is(err, provider.ErrUnsupported) {
@@ -106,14 +106,27 @@ func newCompareCmd(deps *Deps) *cobra.Command {
 					}
 					return err
 				}
+				requests[i] = req
+			}
+
+			checkedVersions := make(map[string]struct{}, len(participants))
+			targets := make([]runner.CompareTarget, 0, len(participants))
+			for i, p := range participants {
 				binPath, err := deps.LookPath(p.prov.Binary())
 				if err != nil {
 					return fmt.Errorf("%s CLI (%s) が見つかりません: %w", p.prov.ID(), p.prov.Binary(), err)
 				}
+				verKey := p.prov.ID() + "\x00" + binPath + "\x00" + string(p.pcfg.Auth)
+				if _, done := checkedVersions[verKey]; !done {
+					if err := validateHeadlessVersion(cmd.Context(), deps, p.prov, p.pcfg.Auth, binPath, baseEnv); err != nil {
+						return err
+					}
+					checkedVersions[verKey] = struct{}{}
+				}
 				targets = append(targets, runner.CompareTarget{
 					Provider:       p.prov,
 					BinPath:        binPath,
-					Request:        req,
+					Request:        requests[i],
 					Auth:           p.pcfg.Auth,
 					MaxConcurrency: p.pcfg.MaxConcurrency,
 					BaseEnv:        baseEnv,
@@ -195,10 +208,10 @@ func parseProviderList(flagName, raw string) ([]string, error) {
 }
 
 func buildCompareColumn(out runner.CompareOutcome) render.CompareColumn {
-	var tools []string
+	var toolLines []string
 	for _, ev := range out.Events {
-		if ev.Kind == event.ToolCall {
-			tools = append(tools, render.SummarizeToolEvent(ev))
+		if line := render.FormatToolEvent(ev); line != "" {
+			toolLines = append(toolLines, line)
 		}
 	}
 
@@ -220,20 +233,23 @@ func buildCompareColumn(out runner.CompareOutcome) render.CompareColumn {
 	}
 
 	return render.CompareColumn{
-		Index:    out.Index,
-		Provider: out.Provider,
-		Auth:     out.Auth,
-		Text:     out.Text,
-		Tools:    tools,
-		Usage:    out.Usage,
-		ExitCode: out.Result.ExitCode,
-		ErrText:  strings.Join(errParts, "\n"),
+		Index:     out.Index,
+		Provider:  out.Provider,
+		Auth:      out.Auth,
+		Text:      out.Text,
+		ToolLines: toolLines,
+		Usage:     out.Usage,
+		ExitCode:  out.Result.ExitCode,
+		ErrText:   strings.Join(errParts, "\n"),
 	}
 }
 
 func finalizeCompareExit(deps *Deps, outcomes []runner.CompareOutcome) error {
 	exitCode := 0
 	for _, out := range outcomes {
+		if out.Result.SoftDenyCount > 0 {
+			warnSoftDeny(deps.Stderr, out.Provider, out.Result.SoftDenyCount, out.Result.SoftDenyActions)
+		}
 		failed := out.Err != nil || out.Result.ExitCode != 0
 		if !failed {
 			continue

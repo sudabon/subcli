@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -214,8 +215,24 @@ func defaultRunCapture(ctx context.Context, binPath string, args []string, env [
 		return "", err
 	}
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	// Bound the wait for output pipes still held open by a wrapper's descendants.
+	cmd.WaitDelay = 250 * time.Millisecond
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	outStr := strings.TrimSpace(stdout.String())
+	if err == nil {
+		return outStr, nil
+	}
+	errStr := strings.TrimSpace(stderr.String())
+	if outStr == "" {
+		return errStr, err
+	}
+	if errStr == "" {
+		return outStr, err
+	}
+	return outStr + "\n" + errStr, err
 }
 
 func defaultComplianceText() (string, string) {

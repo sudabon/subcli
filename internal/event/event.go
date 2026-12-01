@@ -29,6 +29,7 @@ type Event struct {
 	Text          string          `json:"text,omitempty"`
 	ToolName      string          `json:"tool_name,omitempty"`
 	ToolInput     json.RawMessage `json:"tool_input,omitempty"`
+	ToolError     string          `json:"-"` // Human-readable detail for a failed tool result.
 	Usage         *UsageInfo      `json:"usage,omitempty"`
 	Raw           json.RawMessage `json:"raw"`
 	At            time.Time       `json:"at"`
