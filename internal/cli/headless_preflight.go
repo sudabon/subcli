@@ -46,13 +46,17 @@ func validateHeadlessVersion(
 	return checker.CheckHeadlessVersion(out)
 }
 
-func warnSoftDeny(w io.Writer, label string, count int) {
+func warnSoftDeny(w io.Writer, label string, count int, actions []string) {
 	if count <= 0 || w == nil {
 		return
 	}
-	fmt.Fprintf(w, "警告: %s のヘッドレス実行中に承認が必要なツール操作が自動拒否（soft-deny）されました（%d 件）。必要な操作に絞って公式 CLI の permissions.allow を確認してください。\n", label, count)
+	detail := fmt.Sprintf("%d 件", count)
+	if len(actions) > 0 {
+		detail = fmt.Sprintf("%d 件、操作: %s", count, strings.Join(actions, ", "))
+	}
+	fmt.Fprintf(w, "警告: %s のヘッドレス実行中に承認が必要なツール操作が自動拒否（soft-deny）されました（%s）。必要な操作に絞って公式 CLI の permissions.allow を確認してください。\n", label, detail)
 }
 
-func warnSoftDenyStep(w io.Writer, stepIndex int, provID string, count int) {
-	warnSoftDeny(w, fmt.Sprintf("ステップ %d (%s)", stepIndex+1, provID), count)
+func warnSoftDenyStep(w io.Writer, stepIndex int, provID string, count int, actions []string) {
+	warnSoftDeny(w, fmt.Sprintf("ステップ %d (%s)", stepIndex+1, provID), count, actions)
 }

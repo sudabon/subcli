@@ -80,46 +80,115 @@ func (a *Adapter) CheckHeadlessVersion(versionOutput string) error {
 // ValidateHeadlessVersion parses an `agy --version` output string and checks
 // that it is at least 1.5.20.
 func ValidateHeadlessVersion(versionOutput string) error {
-	major, minor, patch, raw, ok := parseSemver(versionOutput)
+	major, minor, patch, prerelease, raw, ok := parseSemver(versionOutput)
 	if !ok {
 		return fmt.Errorf("agy のバージョンを判定できませんでした（出力: %q、%s 以上が必要です）", strings.TrimSpace(versionOutput), minHeadlessVer)
 	}
-	if compareSemver(major, minor, patch, minHeadlessMajor, minHeadlessMinor, minHeadlessPatch) < 0 {
+	cmp := compareSemver(major, minor, patch, minHeadlessMajor, minHeadlessMinor, minHeadlessPatch)
+	if cmp < 0 || (cmp == 0 && prerelease != "") {
 		return fmt.Errorf("agy のバージョン %s はヘッドレス実行に未対応です（%s 以上が必要です）", raw, minHeadlessVer)
 	}
 	return nil
 }
 
-func parseSemver(output string) (major, minor, patch int, token string, ok bool) {
-	firstLine := ""
+func parseSemver(output string) (major, minor, patch int, prerelease, token string, ok bool) {
+	var singleLine string
 	for _, line := range strings.Split(output, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			firstLine = t
-			break
-		}
-	}
-	if firstLine == "" {
-		return 0, 0, 0, "", false
-	}
-	for _, field := range strings.Fields(firstLine) {
-		cand := strings.TrimPrefix(field, "v")
-		core := cand
-		if idx := strings.IndexAny(core, "-+"); idx >= 0 {
-			core = core[:idx]
-		}
-		parts := strings.Split(core, ".")
-		if len(parts) != 3 {
+		t := strings.TrimSpace(line)
+		if t == "" {
 			continue
 		}
-		maj, err1 := strconv.Atoi(parts[0])
-		min, err2 := strconv.Atoi(parts[1])
-		pat, err3 := strconv.Atoi(parts[2])
-		if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
-			continue
+		if singleLine != "" {
+			// Require stdout to contain only a single version line.
+			return 0, 0, 0, "", "", false
 		}
-		return maj, min, pat, cand, true
+		singleLine = t
 	}
-	return 0, 0, 0, "", false
+	if singleLine == "" {
+		return 0, 0, 0, "", "", false
+	}
+
+	fields := strings.Fields(singleLine)
+	var cand string
+	switch len(fields) {
+	case 1:
+		cand = fields[0]
+	case 2:
+		if fields[0] != "agy" {
+			return 0, 0, 0, "", "", false
+		}
+		cand = fields[1]
+	default:
+		return 0, 0, 0, "", "", false
+	}
+
+	raw := strings.TrimPrefix(cand, "v")
+	if raw == "" {
+		return 0, 0, 0, "", "", false
+	}
+
+	withoutBuild := raw
+	if before, build, hasBuild := strings.Cut(raw, "+"); hasBuild {
+		if !isValidSemverIdentifiers(build) {
+			return 0, 0, 0, "", "", false
+		}
+		withoutBuild = before
+	}
+
+	core := withoutBuild
+	if before, pre, hasPre := strings.Cut(withoutBuild, "-"); hasPre {
+		if !isValidSemverIdentifiers(pre) {
+			return 0, 0, 0, "", "", false
+		}
+		prerelease = pre
+		core = before
+	}
+
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return 0, 0, 0, "", "", false
+	}
+	maj, ok1 := parseNonNegativeDigits(parts[0])
+	min, ok2 := parseNonNegativeDigits(parts[1])
+	pat, ok3 := parseNonNegativeDigits(parts[2])
+	if !ok1 || !ok2 || !ok3 {
+		return 0, 0, 0, "", "", false
+	}
+	return maj, min, pat, prerelease, raw, true
+}
+
+func parseNonNegativeDigits(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func isValidSemverIdentifiers(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, seg := range strings.Split(s, ".") {
+		if seg == "" {
+			return false
+		}
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func compareSemver(aMaj, aMin, aPat, bMaj, bMin, bPat int) int {
@@ -153,6 +222,47 @@ func (a *Adapter) IsSoftDenyNotice(stderrLine string) bool {
 	lower := strings.ToLower(stderrLine)
 	return strings.Contains(lower, "headless mode cannot prompt for") &&
 		strings.Contains(lower, "auto-denied")
+}
+
+// ExtractSoftDenyAction extracts the denied permission/action name from an agy
+// soft-deny stderr line (e.g., `required the "command" permission`) without
+// returning the surrounding notice text.
+func (a *Adapter) ExtractSoftDenyAction(stderrLine string) string {
+	if !a.IsSoftDenyNotice(stderrLine) {
+		return ""
+	}
+	const prefix = `required the "`
+	const suffix = `" permission`
+	lower := strings.ToLower(stderrLine)
+	start := strings.Index(lower, prefix)
+	if start < 0 {
+		return ""
+	}
+	valueStart := start + len(prefix)
+	restLower := lower[valueStart:]
+	end := strings.Index(restLower, suffix)
+	if end <= 0 {
+		return ""
+	}
+	action := strings.TrimSpace(stderrLine[valueStart : valueStart+end])
+	if !isSafeSoftDenyAction(action) {
+		return ""
+	}
+	return action
+}
+
+func isSafeSoftDenyAction(action string) bool {
+	if action == "" || len(action) > 64 || strings.HasPrefix(action, "-") {
+		return false
+	}
+	for i := 0; i < len(action); i++ {
+		c := action[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '_' && c != '-' && c != '.' && c != ':' && c != '/' {
+			return false
+		}
+	}
+	return true
 }
 
 // LoginArgv returns nil because agy launches its interactive sign-in flow directly

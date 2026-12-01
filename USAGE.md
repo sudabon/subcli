@@ -104,7 +104,7 @@ subcli open claude -- --model sonnet
 subcli open codex -- -m o3
 ```
 
-> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。
+> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。一方、`open` は公式 CLI を直接起動する薄いランチャーであり、`run` / `resume` / `compare` / `chain` 向けのヘッドレス安全策（バージョン確認、`--perm` による `read-only` 強制、soft-deny 検知、接続先・認証経路系環境変数の除去）は適用されません（3 プロバイダ共通）。
 
 ---
 

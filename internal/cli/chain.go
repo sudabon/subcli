@@ -179,7 +179,7 @@ func newChainCmd(deps *Deps) *cobra.Command {
 						output.check(ttyRenderer.Flush())
 					}
 					if stepRes.Result.SoftDenyCount > 0 {
-						warnSoftDenyStep(deps.Stderr, stepIndex, stepRes.Provider, stepRes.Result.SoftDenyCount)
+						warnSoftDenyStep(deps.Stderr, stepIndex, stepRes.Provider, stepRes.Result.SoftDenyCount, stepRes.Result.SoftDenyActions)
 					}
 				},
 			})

@@ -2,8 +2,7 @@
 
 ## Context
 
-適用先には先行のポリシー改定を取り込む。`internal/policy/matrix.go` が `agy` の両認証モードで `run` / `resume` / `compare` / `chain` を許可し、メインの `multi-provider-workflows` 仕様がその事前検証を定義していることを着手時に確認する。
-しかし現在のコードベースには以下の実装ギャップが残っている：
+本 change では、2026-12-01 確認の改定規約に合わせて `internal/policy/matrix.go`（および `policy-guard` / `interactive-commands` の仕様）を更新し、`agy` の両認証モードで `run` / `resume` / `compare` / `chain` を許可するとともに、以下の実装ギャップを解消する：
 
 1. `internal/provider/agy/agy.go` の `HeadlessArgv` と `Parse` が `provider.ErrUnsupported` を返す未実装状態。
 2. `provider.RunRequest`（`internal/provider/provider.go`）に `Auth` フィールドがなく、`HeadlessArgv(req)` が認証モードを受け取れないため、`agy` の `auth = "api_key"` で呼び出し単位の `--settings '{"modelProvider":"gemini"}'` を付与できない（`runner.Options.Auth` は既に存在するが、`ChildEnv` にしか使われていない）。

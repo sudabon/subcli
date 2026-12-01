@@ -82,6 +82,12 @@ type SoftDenyDetector interface {
 	IsSoftDenyNotice(stderrLine string) bool
 }
 
+// SoftDenyActionExtractor is an optional interface implemented by providers that
+// can extract the denied permission/action name from a soft-deny stderr line.
+type SoftDenyActionExtractor interface {
+	ExtractSoftDenyAction(stderrLine string) string
+}
+
 // MemoryContext carries repository-local shared memory paths and bounded inline
 // instructions prepared by subcli before launching an interactive session.
 type MemoryContext struct {

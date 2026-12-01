@@ -2,7 +2,7 @@
 
 ## 1. CLI 契約更新・実機検証・fixture 採取
 
-- [x] 1.1 先行のポリシー改定が適用先にあり、両認証モードで `agy` のヘッドレス操作が許可されていることを確認する。最低対応版 `1.5.20` と実行検証に使った `1.5.21` の `--version` と `--help` を `docs/cli-contracts/agy-1.5.20.txt` と `docs/cli-contracts/agy-1.5.21.txt` に保存する
+- [x] 1.1 2026-12-01 改定規約に合わせて `internal/policy/matrix.go` と関連仕様・テストを更新し、両認証モードで `agy` のヘッドレス操作を許可する。あわせて最低対応版 `1.5.20` と実行検証に使った `1.5.21` の `--version` と `--help` を `docs/cli-contracts/agy-1.5.20.txt` と `docs/cli-contracts/agy-1.5.21.txt` に保存する
 - [x] 1.2 `subcli` と同じく stdin を継承せず、stdout と stderr を分離した非 TTY 子プロセスで `agy -p --output-format stream-json` を実行する。以下の確認結果を `docs/cli-contracts/research-notes.md` に記録する
   - 終端 `result` と会話 ID の有無、出力欠落や停止（`google-antigravity/antigravity-cli#76`）の再現有無と検証した OS・バージョン
   - 先頭が `-` のプロンプトが値として渡ること、および `/` で始まるプロンプトが `--disable-slash-commands` で本文として扱われること

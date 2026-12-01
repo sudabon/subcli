@@ -41,6 +41,7 @@ type Result struct {
 	Stderr            string
 	StderrTruncated   bool
 	SoftDenyCount     int
+	SoftDenyActions   []string
 	TerminalSessionID string
 	TimedOut          bool
 	Canceled          bool
@@ -96,7 +97,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if detector, ok := opts.Provider.(provider.SoftDenyDetector); ok {
 		softDenyMatcher = detector.IsSoftDenyNotice
 	}
-	stderrMon := newStderrMonitor(stderrBuf, softDenyMatcher)
+	var softDenyActionExtractor func(string) string
+	if extractor, ok := opts.Provider.(provider.SoftDenyActionExtractor); ok {
+		softDenyActionExtractor = extractor.ExtractSoftDenyAction
+	}
+	stderrMon := newStderrMonitor(stderrBuf, softDenyMatcher, softDenyActionExtractor)
 
 	// exec.CommandContext is anchored on an internal context so our watcher controls
 	// graceful SIGINT -> SIGTERM -> SIGKILL escalation across the child process group.
@@ -198,6 +203,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		Stderr:            stderrBuf.String(),
 		StderrTruncated:   stderrBuf.Truncated(),
 		SoftDenyCount:     stderrMon.SoftDenyCount(),
+		SoftDenyActions:   stderrMon.SoftDenyActions(),
 		TerminalSessionID: terminalSessionID,
 		TimedOut:          errors.Is(ctxErr, context.DeadlineExceeded),
 		Canceled:          errors.Is(ctxErr, context.Canceled),

@@ -5,10 +5,10 @@ if [ "${1:-}" = "--version" ]; then
     if [ -n "${FAKE_CLI_AGY_VERSION_SLEEP_SEC:-}" ]; then
         sleep "$FAKE_CLI_AGY_VERSION_SLEEP_SEC"
     fi
+    if [ -n "${FAKE_CLI_AGY_VERSION_STDERR:-}" ]; then
+        printf '%s\n' "$FAKE_CLI_AGY_VERSION_STDERR" >&2
+    fi
     if [ -n "${FAKE_CLI_AGY_VERSION_EXIT_CODE:-}" ] && [ "${FAKE_CLI_AGY_VERSION_EXIT_CODE}" != "0" ]; then
-        if [ -n "${FAKE_CLI_AGY_VERSION_STDERR:-}" ]; then
-            printf '%s\n' "$FAKE_CLI_AGY_VERSION_STDERR" >&2
-        fi
         exit "$FAKE_CLI_AGY_VERSION_EXIT_CODE"
     fi
     echo "${FAKE_CLI_AGY_VERSION:-${FAKE_CLI_VERSION:-1.5.21-fake}}"
@@ -45,6 +45,15 @@ if [ -n "$record_cwd" ]; then
 fi
 
 emit_soft_deny() {
+    if [ -n "${FAKE_CLI_AGY_SOFT_DENY_ACTIONS:-}" ]; then
+        old_ifs="$IFS"
+        IFS=,
+        for action in $FAKE_CLI_AGY_SOFT_DENY_ACTIONS; do
+            printf 'jetski: no output produced — a tool required the "%s" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. %s(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.\n' "$action" "$action" >&2
+        done
+        IFS="$old_ifs"
+        return
+    fi
     action="${FAKE_CLI_AGY_SOFT_DENY_ACTION:-command}"
     printf 'jetski: no output produced — a tool required the "%s" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. %s(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.\n' "$action" "$action" >&2
 }

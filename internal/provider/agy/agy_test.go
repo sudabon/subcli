@@ -204,7 +204,10 @@ func TestValidateHeadlessVersion(t *testing.T) {
 		"1.5.20",
 		"1.5.21\n",
 		"v1.5.20",
-		"agy 1.5.21-fake (commit abc)",
+		"1.5.20+build.1",
+		"1.5.21-fake",
+		"agy 1.5.21",
+		"agy v1.5.21-fake",
 		"1.6.0",
 		"2.0.0",
 	}
@@ -219,6 +222,16 @@ func TestValidateHeadlessVersion(t *testing.T) {
 		"1.5.14",
 		"1.4.99",
 		"0.9.0",
+		"1.5.20-rc.1",
+		"1.5.20-alpha.1+build.2",
+		"v1.5.20-rc.1",
+		"Update available: 1.6.0 (you have 1.5.10)",
+		"warning: check update\n1.5.21",
+		"1.5.21\nextra line",
+		"agy 1.5.21 (commit abc)",
+		"1.5.20-",
+		"1.5.20+",
+		"1.+5.20",
 		"",
 		"agy dev",
 		"unknown",
@@ -286,12 +299,29 @@ func TestHeadlessChildEnv_StripsOverridesAndRoutesAPIKey(t *testing.T) {
 
 func TestIsSoftDenyNotice(t *testing.T) {
 	a := agy.New("")
-	notice := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)).`
+	notice := `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.`
 	if !a.IsSoftDenyNotice(notice) {
 		t.Errorf("expected IsSoftDenyNotice to detect real agy soft-deny message")
 	}
+	if got := a.ExtractSoftDenyAction(notice); got != "command" {
+		t.Errorf("ExtractSoftDenyAction = %q, want command", got)
+	}
+
+	writeNotice := `jetski: no output produced — a tool required the "write_file" permission that headless mode cannot prompt for, so it was auto-denied.`
+	if got := a.ExtractSoftDenyAction(writeNotice); got != "write_file" {
+		t.Errorf("ExtractSoftDenyAction(write_file) = %q, want write_file", got)
+	}
+
+	unsafeNotice := `a tool required the "--dangerously-skip-permissions" permission that headless mode cannot prompt for, so it was auto-denied.`
+	if got := a.ExtractSoftDenyAction(unsafeNotice); got != "" {
+		t.Errorf("ExtractSoftDenyAction(unsafe) = %q, want empty", got)
+	}
+
 	if a.IsSoftDenyNotice("warning: --mode plan has no effect while slash command expansion is disabled.") {
 		t.Errorf("unexpected soft-deny match on unrelated warning")
+	}
+	if got := a.ExtractSoftDenyAction("warning: --mode plan has no effect while slash command expansion is disabled."); got != "" {
+		t.Errorf("unexpected action extracted from unrelated warning: %q", got)
 	}
 }
 

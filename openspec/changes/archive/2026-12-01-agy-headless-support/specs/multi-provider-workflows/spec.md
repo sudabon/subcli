@@ -1,5 +1,10 @@
 # Spec Delta
 
+## RENAMED Requirements
+
+- FROM: `### Requirement: 複数プロバイダ操作における事前一括ポリシー拒否`
+- TO: `### Requirement: 複数プロバイダ操作における事前一括ポリシー拒否および事前検証`
+
 ## MODIFIED Requirements
 
 ### Requirement: 並列比較コマンド subcli compare

@@ -565,6 +565,9 @@ func TestRunner_AgySoftDenyDetectionAnd64KBOverflow(t *testing.T) {
 			if res.SoftDenyCount != 1 {
 				t.Errorf("SoftDenyCount = %d, want 1", res.SoftDenyCount)
 			}
+			if len(res.SoftDenyActions) != 1 || res.SoftDenyActions[0] != "command" {
+				t.Errorf("SoftDenyActions = %q, want [command]", res.SoftDenyActions)
+			}
 			if mode == "soft_deny_overflow" {
 				if !res.StderrTruncated {
 					t.Errorf("expected StderrTruncated=true for soft_deny_overflow")

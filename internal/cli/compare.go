@@ -248,7 +248,7 @@ func finalizeCompareExit(deps *Deps, outcomes []runner.CompareOutcome) error {
 	exitCode := 0
 	for _, out := range outcomes {
 		if out.Result.SoftDenyCount > 0 {
-			warnSoftDeny(deps.Stderr, out.Provider, out.Result.SoftDenyCount)
+			warnSoftDeny(deps.Stderr, out.Provider, out.Result.SoftDenyCount, out.Result.SoftDenyActions)
 		}
 		failed := out.Err != nil || out.Result.ExitCode != 0
 		if !failed {

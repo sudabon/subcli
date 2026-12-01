@@ -205,12 +205,30 @@ func TestRunCmd_InvalidPermAndPolicyCheck(t *testing.T) {
 			}
 		})
 
+		t.Run("accepts 1.5.21 when stderr prints unrelated warning", func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.Environ = func() []string {
+				env := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_VERSION", "1.5.21")
+				return provider.SetEnv(env, "FAKE_CLI_AGY_VERSION_STDERR", "warning: update check skipped")
+			}
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"run", "agy", "--no-store", "hello"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("run agy with stderr warning failed: %v (stderr=%s)", err, stderr.String())
+			}
+		})
+
 		cases := []struct {
 			name       string
 			env        []string
 			diagnostic string
 		}{
 			{name: "old version 1.5.19", env: []string{"FAKE_CLI_AGY_VERSION=1.5.19"}},
+			{name: "old version 1.5.19 with newer version in stderr", env: []string{"FAKE_CLI_AGY_VERSION=1.5.19", "FAKE_CLI_AGY_VERSION_STDERR=Update available: 1.6.0"}},
+			{name: "prerelease 1.5.20-rc.1", env: []string{"FAKE_CLI_AGY_VERSION=1.5.20-rc.1"}},
 			{name: "unparseable version", env: []string{"FAKE_CLI_AGY_VERSION=agy-dev"}},
 			{name: "version command failure", env: []string{"FAKE_CLI_AGY_VERSION_EXIT_CODE=2", "FAKE_CLI_AGY_VERSION_STDERR=broken binary"}, diagnostic: "broken binary"},
 		}
@@ -535,18 +553,38 @@ func (w failingOutput) Write([]byte) (int, error) { return 0, w.err }
 func TestOutputFailurePropagated(t *testing.T) {
 	for _, args := range [][]string{
 		{"run", "claude", "--json", "hello"},
+		{"resume", "saved", "--json", "hello"},
 		{"compare", "--providers", "claude,codex", "--json", "hello"},
 		{"chain", "--steps", "claude,codex", "--prompt", "hello", "--then", "{{.Prev}}"},
 		{"chain", "--steps", "claude,codex", "--json", "--prompt", "hello", "--then", "{{.Prev}}"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			deps := testDeps(t)
+			if args[0] == "resume" {
+				st, err := deps.OpenStore()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Create(context.Background(), session.Record{
+					ID: "saved", Provider: "claude", ProviderSessionID: "sess-1", Cwd: t.TempDir(),
+					CreatedAt: deps.Now(), LastRunAt: deps.Now(),
+				}); err != nil {
+					_ = st.Close()
+					t.Fatal(err)
+				}
+				_ = st.Close()
+			}
 			want := errors.New("output full")
 			deps.Stdout = failingOutput{want}
 			cmd := NewRootCmd(deps)
 			cmd.SetArgs(args)
-			if err := cmd.Execute(); !errors.Is(err, want) {
+			err := cmd.Execute()
+			if !errors.Is(err, want) {
 				t.Fatalf("got %v, want output error", err)
+			}
+			var exitErr *ExitError
+			if errors.As(err, &exitErr) && exitErr.Code != 1 {
+				t.Fatalf("output failure returned ExitError code %d, want default exit code 1 (err=%v)", exitErr.Code, err)
 			}
 		})
 	}
@@ -851,18 +889,24 @@ func TestAgyToolFixtureDisplayAndTerminalFailures(t *testing.T) {
 
 func TestAgySoftDenyWarnings_RunAndResume(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		mode string
-		json bool
+		name        string
+		mode        string
+		actions     string
+		wantActions string
+		json        bool
 	}{
-		{name: "run tty soft_deny", mode: "soft_deny", json: false},
-		{name: "run json soft_deny_overflow", mode: "soft_deny_overflow", json: true},
+		{name: "run tty soft_deny", mode: "soft_deny", actions: "command,write_file", wantActions: "操作: command, write_file", json: false},
+		{name: "run json soft_deny_overflow", mode: "soft_deny_overflow", wantActions: "操作: command", json: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			deps := testDeps(t)
 			deps.Environ = func() []string {
-				return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", tc.mode)
+				env := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", tc.mode)
+				if tc.actions != "" {
+					env = provider.SetEnv(env, "FAKE_CLI_AGY_SOFT_DENY_ACTIONS", tc.actions)
+				}
+				return env
 			}
 			deps.Stdout = &stdout
 			deps.Stderr = &stderr
@@ -877,8 +921,9 @@ func TestAgySoftDenyWarnings_RunAndResume(t *testing.T) {
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("expected exit 0 on soft-deny, got %v (stderr=%s)", err, stderr.String())
 			}
-			if warning := stderr.String(); !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "permissions.allow") || strings.Contains(warning, "--perm edit") {
-				t.Errorf("expected soft-deny warning with permissions.allow guidance, got:\n%s", stderr.String())
+			warning := stderr.String()
+			if !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "permissions.allow") || !strings.Contains(warning, tc.wantActions) || strings.Contains(warning, "--perm edit") || strings.Contains(warning, "--dangerously-skip-permissions") {
+				t.Errorf("expected soft-deny warning with %q and permissions.allow guidance (without bypass flag), got:\n%s", tc.wantActions, warning)
 			}
 			if tc.json {
 				for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
@@ -920,8 +965,8 @@ func TestAgySoftDenyWarnings_RunAndResume(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("resume soft_deny_overflow err = %v, want nil (stderr=%s)", err, stderr.String())
 		}
-		if warning := stderr.String(); !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "permissions.allow") || strings.Contains(warning, "--perm edit") {
-			t.Errorf("expected soft-deny warning with permissions.allow guidance, got:\n%s", stderr.String())
+		if warning := stderr.String(); !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "permissions.allow") || !strings.Contains(warning, "操作: command") || strings.Contains(warning, "--perm edit") || strings.Contains(warning, "--dangerously-skip-permissions") {
+			t.Errorf("expected soft-deny warning with action name and permissions.allow guidance, got:\n%s", stderr.String())
 		}
 	})
 }

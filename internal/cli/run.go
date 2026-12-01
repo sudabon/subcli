@@ -213,6 +213,16 @@ func executeHeadless(
 	return res, providerSessionID, runErr
 }
 
+type outputWriteError struct {
+	err error
+}
+
+func (e *outputWriteError) Error() string {
+	return fmt.Sprintf("出力の書き込みに失敗しました: %v", e.err)
+}
+
+func (e *outputWriteError) Unwrap() error { return e.err }
+
 // Renderer callbacks are serialized by each runner. Stop child processes when output fails.
 type renderStatus struct {
 	err    error
@@ -221,14 +231,14 @@ type renderStatus struct {
 
 func (r *renderStatus) check(err error) {
 	if err != nil && r.err == nil {
-		r.err = fmt.Errorf("出力の書き込みに失敗しました: %w", err)
+		r.err = &outputWriteError{err: err}
 		r.cancel()
 	}
 }
 
 func finalizeHeadlessExit(deps *Deps, provID string, res runner.Result, runErr error) error {
 	if res.SoftDenyCount > 0 {
-		warnSoftDeny(deps.Stderr, provID, res.SoftDenyCount)
+		warnSoftDeny(deps.Stderr, provID, res.SoftDenyCount, res.SoftDenyActions)
 	}
 	if res.Stderr != "" && (res.ExitCode != 0 || runErr != nil) {
 		fmt.Fprint(deps.Stderr, res.Stderr)
@@ -243,6 +253,10 @@ func finalizeHeadlessExit(deps *Deps, provID string, res runner.Result, runErr e
 	if runErr != nil && !executionInterrupted {
 		if errors.Is(runErr, provider.ErrUnsupported) {
 			return fmt.Errorf("%s はヘッドレス実行に対応していません", provID)
+		}
+		var writeErr *outputWriteError
+		if errors.As(runErr, &writeErr) {
+			return runErr
 		}
 		if res.Started && res.ExitCode != 0 {
 			return &ExitError{Code: res.ExitCode, Err: runErr}

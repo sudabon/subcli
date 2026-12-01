@@ -299,8 +299,8 @@ func TestCompareCmd_AgySoftDenyAndTerminalFailure(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("compare soft-deny err = %v, want nil (stderr=%s)", err, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "soft-deny") {
-			t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+		if warning := stderr.String(); !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "操作: command") || strings.Contains(warning, "--dangerously-skip-permissions") {
+			t.Errorf("expected soft-deny warning with action name on stderr, got:\n%s", warning)
 		}
 		for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
 			var ev render.CompareJSONLEvent
@@ -682,8 +682,8 @@ func TestChainCmd_AgyAndStepLimitsBeforeLaunch(t *testing.T) {
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("chain soft_deny_overflow err = %v, want nil (stderr=%s)", err, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "soft-deny") {
-				t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+			if warning := stderr.String(); !strings.Contains(warning, "soft-deny") || !strings.Contains(warning, "操作: command") || strings.Contains(warning, "--dangerously-skip-permissions") {
+				t.Errorf("expected soft-deny warning with action name on stderr, got:\n%s", warning)
 			}
 			for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
 				var ce render.ChainJSONLEvent

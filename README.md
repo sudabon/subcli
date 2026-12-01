@@ -16,7 +16,7 @@
 | CLI 間の受け渡し | 出力を手でコピーして次の CLI に渡す | `chain` で前段の出力を `{{.Prev}}` として次段のプロンプトに埋め込み、`claude → agy → codex` のように 2〜3 段をつなぐ |
 | セッション管理 | CLI ごとに ID の形式も保存場所も異なる | `claude`・`codex`・`agy` のセッションを共通のローカル ID で一覧・表示できる。`resume <id>` だけでプロバイダと作業ディレクトリも復元する |
 | エージェント間のメモリ | CLI ごとに別のファイル（`CLAUDE.md` / `AGENTS.md` など）で管理する | `.subcli/memory/MEMORY.md` があれば、`subcli open` 時に 3 つの CLI のどれにも自動で接続する。リポジトリ直下の `CLAUDE.md` / `AGENTS.md` は変更しない。`memory init` で `.subcli/` を `.gitignore` に追加し、Git が追跡している場合は接続しない |
-| API キーの環境変数 | シェルの環境変数（`ANTHROPIC_API_KEY` など）がそのまま公式 CLI に渡る | `auth = "subscription"` では子プロセスの環境から `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` などを取り除き、サブスクリプションの認証で動くようにする。`auth = "api_key"` では設定した環境変数名から値を渡す（`agy` では接続先・認証経路を上書きする環境変数も除去） |
+| API キーの環境変数 | シェルの環境変数（`ANTHROPIC_API_KEY` など）がそのまま公式 CLI に渡る | `auth = "subscription"` では子プロセスの環境から `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` などを取り除き、サブスクリプションの認証で動くようにする。`auth = "api_key"` では設定した環境変数名から値を渡す。さらに `agy` のヘッドレス実行・バージョン確認時は、認証モードにかかわらず接続先・認証経路・親会話選択を上書きする環境変数も除去する（`open` / `login` / `doctor` では除去しない） |
 | 権限バイパスのフラグ | `--dangerously-skip-permissions` などを付けて起動できる | `open` の追加引数に `--dangerously-skip-permissions` / `--yolo` / `danger-full-access` / `approval_policy=never` などがあれば、起動前に拒否する。`run` 系は決まったフラグしか渡さない |
 | 規約で制限された操作 | 利用者が自分で判断する | プロバイダ・認証モード・操作の組み合わせを許可マトリクスで判定する。制限されている場合は子プロセスを起動せず、理由と参照 URL を表示する（例：`auth = "api_key"` での `login` 実行） |
 | 環境の確認 | CLI ごとにバージョンやログイン状態を確認する | `subcli doctor` で 3 つの CLI の有無・バージョン・ログイン状態・規約確認日（30 日以上で警告）をまとめて表示する |

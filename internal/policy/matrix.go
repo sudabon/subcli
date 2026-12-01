@@ -3,10 +3,10 @@ package policy
 import "github.com/sudabon/subcli/internal/provider"
 
 const (
-	urlAnthropicLegal    = "https://code.claude.com/docs/en/legal-and-compliance"
-	urlOpenAIAuth        = "https://developers.openai.com/codex/auth"
-	urlAntigravityFAQ    = "https://antigravity.google/docs/faq"
-	urlAntigravityTerms  = "https://antigravity.google/terms/"
+	urlAnthropicLegal   = "https://code.claude.com/docs/en/legal-and-compliance"
+	urlOpenAIAuth       = "https://developers.openai.com/codex/auth"
+	urlAntigravityFAQ   = "https://antigravity.google/docs/faq"
+	urlAntigravityTerms = "https://antigravity.google/terms/"
 )
 
 type matrixKey struct {
