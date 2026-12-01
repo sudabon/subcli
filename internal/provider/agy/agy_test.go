@@ -236,7 +236,7 @@ func TestValidateHeadlessVersion(t *testing.T) {
 	}
 }
 
-func TestChildEnv_StripsOverridesAndRoutesAPIKey(t *testing.T) {
+func TestHeadlessChildEnv_StripsOverridesAndRoutesAPIKey(t *testing.T) {
 	a := agy.New("CUSTOM_GEMINI_KEY")
 	base := []string{
 		"PATH=/usr/bin",
@@ -263,7 +263,7 @@ func TestChildEnv_StripsOverridesAndRoutesAPIKey(t *testing.T) {
 		"ANTIGRAVITY_LS_ADDRESS",
 	}
 
-	subEnv := a.ChildEnv(base, provider.AuthSubscription)
+	subEnv := a.HeadlessChildEnv(base, provider.AuthSubscription)
 	for _, k := range append(alwaysStripped, "GEMINI_API_KEY") {
 		if val, ok := provider.LookupEnvSlice(subEnv, k); ok {
 			t.Errorf("subscription env kept %s=%q", k, val)
@@ -273,7 +273,7 @@ func TestChildEnv_StripsOverridesAndRoutesAPIKey(t *testing.T) {
 		t.Errorf("subscription env PATH = (%q, %v)", val, ok)
 	}
 
-	apiEnv := a.ChildEnv(base, provider.AuthAPIKey)
+	apiEnv := a.HeadlessChildEnv(base, provider.AuthAPIKey)
 	for _, k := range alwaysStripped {
 		if val, ok := provider.LookupEnvSlice(apiEnv, k); ok {
 			t.Errorf("api_key env kept %s=%q", k, val)

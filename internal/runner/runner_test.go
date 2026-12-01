@@ -494,12 +494,14 @@ func TestRunner_AgyTerminalResultAndConversationIDValidation(t *testing.T) {
 	})
 
 	failModes := []struct {
-		name   string
-		mode   string
-		sessID string
+		name    string
+		mode    string
+		sessID  string
+		wantErr string
 	}{
 		{name: "missing terminal result with exit 0", mode: "missing_result"},
 		{name: "empty stdout with exit 0", mode: "empty_stdout"},
+		{name: "successful result with empty conversation_id", mode: "empty_terminal_id", wantErr: "会話 ID が含まれていません"},
 		{name: "malformed result JSON with exit 0", mode: "malformed_result"},
 		{name: "result status ERROR with exit 0", mode: "result_error"},
 		{name: "mismatched resume conversation_id with exit 0", mode: "mismatched_conv", sessID: "conv-expected-1"},
@@ -517,7 +519,10 @@ func TestRunner_AgyTerminalResultAndConversationIDValidation(t *testing.T) {
 				t.Errorf("ExitCode = %d, want 1 (err=%v)", res.ExitCode, err)
 			}
 			if tc.mode != "result_error" && err == nil {
-				t.Errorf("expected non-nil error for mode=%s", tc.mode)
+				t.Fatalf("expected non-nil error for mode=%s", tc.mode)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %v, want %q", err, tc.wantErr)
 			}
 		})
 	}

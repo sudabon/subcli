@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,6 +164,15 @@ func TestDoctorReportsMissingAPIKeys(t *testing.T) {
 }
 
 func TestOpenAgySubscriptionForwardsOfficialArgsAndRejectsDangerousFlags(t *testing.T) {
+	safeSettings := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(safeSettings, []byte(`{"toolPermission":"request-review"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bypassSettings := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(bypassSettings, []byte(`{"toolPermission":"always-proceed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	deps := testDeps(t)
 	var launched []string
 	deps.ExecReplace = func(_ string, argv, _ []string) error {
@@ -180,6 +190,10 @@ func TestOpenAgySubscriptionForwardsOfficialArgsAndRejectsDangerousFlags(t *test
 		{"--remote-control"},
 		{"acp"},
 		{"-p", "task", "--output-format", "stream-json"},
+		{"--mode", "auto"},
+		{"--settings="},
+		{"--settings", `{"toolPermission":"request-review"}`},
+		{"--settings", safeSettings},
 	} {
 		deps := testDeps(t)
 		var got []string
@@ -199,6 +213,10 @@ func TestOpenAgySubscriptionForwardsOfficialArgsAndRejectsDangerousFlags(t *test
 		{"--dangerously-skip-permissions"},
 		{"-dangerously-skip-permissions"},
 		{"--yolo"},
+		{"--settings", `{"toolPermission":"always-proceed"}`},
+		{"--settings", `{"toolPermission":"always-proceed","toolpermission":"request-review"}`},
+		{`-settings={"toolPermission":"always\u002dproceed"}`},
+		{"--settings", bypassSettings},
 	} {
 		deps := testDeps(t)
 		deps.ExecReplace = func(_ string, argv, _ []string) error {
@@ -210,5 +228,47 @@ func TestOpenAgySubscriptionForwardsOfficialArgsAndRejectsDangerousFlags(t *test
 		if err := cmd.Execute(); err == nil {
 			t.Errorf("open agy -- %q was accepted", dangerous)
 		}
+	}
+}
+
+func TestAgyNonHeadlessCommandsKeepEnvironmentOverrides(t *testing.T) {
+	for _, args := range [][]string{{"open", "agy", "--no-memory"}, {"login", "agy"}, {"doctor"}} {
+		t.Run(args[0], func(t *testing.T) {
+			deps := testDeps(t)
+			overrides := []string{"GOOGLE_GEMINI_BASE_URL=https://example.invalid", "AGY_ADC_AUTH=true", "AGY_ACCOUNT=account", "AGY_BUSINESS_PAYGO_TIER=1", "ANTIGRAVITY_CONVERSATION_ID=parent"}
+			deps.Environ = func() []string {
+				return append([]string{"GEMINI_API_KEY=dummy-gemini-key", "GOOGLE_API_KEY=dummy-google-key"}, overrides...)
+			}
+			var capturedEnv []string
+			deps.ExecReplace = func(_ string, _ []string, env []string) error {
+				capturedEnv = env
+				return nil
+			}
+			deps.RunInteractive = func(_ context.Context, _ string, _ []string, env []string, _ io.Reader, _, _ io.Writer) (int, error) {
+				capturedEnv = env
+				return 0, nil
+			}
+			deps.RunCapture = func(_ context.Context, path string, _ []string, env []string) (string, error) {
+				if filepath.Base(path) == "agy" {
+					capturedEnv = env
+				}
+				return "1.5.21", nil
+			}
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			for _, override := range overrides {
+				if !slices.Contains(capturedEnv, override) {
+					t.Errorf("child environment missing %s", override)
+				}
+			}
+			for _, key := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"} {
+				if _, ok := provider.LookupEnvSlice(capturedEnv, key); ok {
+					t.Errorf("child environment contains %s", key)
+				}
+			}
+		})
 	}
 }

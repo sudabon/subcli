@@ -106,12 +106,22 @@ func TestCompareCmd_ClaudeAndCodex_TTYAndJSONL(t *testing.T) {
 }
 
 func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
-	for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
-		t.Run(string(auth), func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		auth          provider.AuthMode
+		customKeyEnv  string
+		wantGeminiKey string
+	}{
+		{name: "subscription", auth: provider.AuthSubscription},
+		{name: "api_key custom", auth: provider.AuthAPIKey, customKeyEnv: "CUSTOM_GEMINI_KEY", wantGeminiKey: "AIzaCompareKey"},
+		{name: "api_key default", auth: provider.AuthAPIKey, wantGeminiKey: "AIzaDefaultCompareKey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			argsFile := filepath.Join(t.TempDir(), "agy.args")
 			envFile := filepath.Join(t.TempDir(), "agy.env")
 			baseEnv := fakeCLIEnv()
 			baseEnv = provider.SetEnv(baseEnv, "CUSTOM_GEMINI_KEY", "AIzaCompareKey")
+			baseEnv = provider.SetEnv(baseEnv, "GEMINI_API_KEY", "AIzaDefaultCompareKey")
 			baseEnv = provider.SetEnv(baseEnv, "GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9999")
 			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_RECORD_ARGS", argsFile)
 			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_RECORD_ENV", envFile)
@@ -122,8 +132,10 @@ func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
 			deps := testDeps(t)
 			deps.LoadConfig = func() (config.Config, error) {
 				cfg := config.Default()
-				cfg.Providers.Agy.Auth = auth
-				cfg.Providers.Agy.APIKeyEnv = "CUSTOM_GEMINI_KEY"
+				cfg.Providers.Agy.Auth = tc.auth
+				if tc.customKeyEnv != "" {
+					cfg.Providers.Agy.APIKeyEnv = tc.customKeyEnv
+				}
 				return cfg, nil
 			}
 			deps.Environ = func() []string { return baseEnv }
@@ -135,7 +147,7 @@ func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
 			cmd := NewRootCmd(deps)
 			cmd.SetArgs([]string{"compare", "--providers", "claude,codex,agy", "要約して"})
 			if err := cmd.Execute(); err != nil {
-				t.Fatalf("compare 3 providers (%s) error: %v (stderr=%s)", auth, err, stderr.String())
+				t.Fatalf("compare 3 providers (%s) error: %v (stderr=%s)", tc.name, err, stderr.String())
 			}
 			out := stdout.String()
 			for _, want := range []string{"[claude]", "[codex]", "[agy]", "agy final compare text"} {
@@ -149,8 +161,8 @@ func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
 
 			argsBytes, _ := os.ReadFile(argsFile)
 			envBytes, _ := os.ReadFile(envFile)
-			if auth == provider.AuthAPIKey {
-				if !strings.Contains(string(argsBytes), `"modelProvider":"gemini"`) || !strings.Contains(string(envBytes), "GEMINI_API_KEY=AIzaCompareKey") {
+			if tc.auth == provider.AuthAPIKey {
+				if !strings.Contains(string(argsBytes), `"modelProvider":"gemini"`) || !strings.Contains(string(envBytes), "GEMINI_API_KEY="+tc.wantGeminiKey+"\n") {
 					t.Errorf("api_key compare mismatch:\nargs=%s\nenv=%s", argsBytes, envBytes)
 				}
 			} else {
@@ -160,6 +172,45 @@ func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
 			}
 			if strings.Contains(string(envBytes), "GOOGLE_GEMINI_BASE_URL=") {
 				t.Errorf("GOOGLE_GEMINI_BASE_URL leaked in compare")
+			}
+		})
+	}
+}
+
+func TestWorkflowsRejectPolicyBeforeLaunchingAnyProcess(t *testing.T) {
+	for _, args := range [][]string{
+		{"compare", "--providers", "agy,codex", "hello"},
+		{"chain", "--steps", "agy,codex", "--prompt", "hello", "--then", "{{.Prev}}"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			var stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.LoadConfig = func() (config.Config, error) {
+				cfg := config.Default()
+				// A policy matrix entry is required for every participant's auth mode.
+				cfg.Providers.Codex.Auth = "unsupported"
+				return cfg, nil
+			}
+			deps.Environ = func() []string {
+				return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			}
+			deps.LookPath = func(file string) (string, error) {
+				t.Fatalf("looked up %s before checking policy for all participants", file)
+				return "", nil
+			}
+			deps.Stderr = &stderr
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs(args)
+			var exitErr *ExitError
+			if err := cmd.Execute(); !errors.As(err, &exitErr) || exitErr.Code != 1 {
+				t.Fatalf("expected policy denial with exit 1, got %v", err)
+			}
+			if !strings.Contains(stderr.String(), "拒否されました ("+args[0]+" codex)") {
+				t.Errorf("missing policy denial for codex: %s", &stderr)
+			}
+			if _, err := os.Stat(invLog); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("child process started despite policy denial (invocation log stat: %v)", err)
 			}
 		})
 	}

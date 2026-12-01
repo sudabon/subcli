@@ -39,7 +39,7 @@
 - **選択**:
   - 基本引数: プロンプト（`-p` / `--print` の値）、`--output-format stream-json`、`--mode <plan|accept-edits>`、`--disable-slash-commands`。
   - プロンプトの渡し方: 公式ドキュメントは `agy -p "<prompt>"`（プロンプトは `-p` の値）とだけ記載しており、`--` 区切りは記載がない。`claude` の `-p ... -- <prompt>` 方式は前提にできないため、先頭が `-` のプロンプトでも値として解釈される `--print=<prompt>` 形式を第一候補とし、タスク 1.2 で実機確定する。
-  - `--perm read-only`（または空）では `--mode plan` と公式 CLI の呼び出し単位の権限制御を併用する。`plan` は計画用の指示であり、明示的な許可ルールがモードより優先される。タスク 1.3 でファイル書き込み、シェル経由の変更、使える場合は拡張ツール経由の変更を拒否できる構成を確認し、`read-only` の提供条件とする。既存の拒否・確認ルールの効力も確認する。確認できない場合は `read-only` での起動を拒否する。 [公式の実行モード](https://antigravity.google/docs/cli/modes) · [公式の権限制御](https://antigravity.google/docs/permissions/?tab=cli)
+  - `--perm read-only`（または空）では `--mode plan` と公式 CLI の呼び出し単位の権限制御を併用する。`plan` は計画用の指示であり、明示的な許可ルールがモードより優先される。タスク 1.3 でファイル書き込み、シェル経由の変更、使える場合は拡張ツール経由の変更を拒否できる構成と、既存の拒否・確認ルールの効力を確認する。起動前には対応バージョンを確認し、この拒否ルールを含む `--settings` を構築する。 [公式の実行モード](https://antigravity.google/docs/cli/modes) · [公式の権限制御](https://antigravity.google/docs/permissions/?tab=cli)
   - `--perm edit` では `--mode accept-edits` を指定する。利用者の設定に確認を一括省略するプリセットがあっても、呼び出し単位の権限制御で作業範囲外の操作まで承認されないことを確認する。どちらの権限でもモードを明示し、`auto` と権限バイパスの指定を禁止する。 [公式の権限制御](https://antigravity.google/docs/permissions/?tab=cli)
   - `--disable-slash-commands` は常に付与する: `chain --then "{{.Prev}}"` では前段モデルの出力がそのままプロンプトになり、それが `/` で始まるとスラッシュコマンド／スキルとして展開・実行されるため。
   - モデル指定時: `--model <model>`。

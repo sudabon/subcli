@@ -20,8 +20,8 @@
 - **THEN** `testdata/<provider>/` 配下に成功・ツール使用・エラーの 3 パターンに対応する `.ndjson` ファイルが保存され、トークンや API キー、個人固有の情報が含まれないことが確認されている
 
 #### Scenario: agy 最新 CLI 契約と非 TTY 出力挙動の記録
-- **WHEN** 最低対応版 `1.5.20` と検証に使う現行の公式 `agy` について、`--version`・`--help` と非 TTY のヘッドレス実行を検証する
-- **THEN** 検証に使った版の `docs/cli-contracts/agy-<version>.txt` が保存され、バージョン別の終端結果、権限、認証経路の確認結果が `docs/cli-contracts/research-notes.md` に記録される
+- **WHEN** 最低対応版 `1.5.20` と検証に使う現行の公式 `agy` の `--version`・`--help` を採取し、現行版で非 TTY のヘッドレス実行を検証する
+- **THEN** 両バージョンの `docs/cli-contracts/agy-<version>.txt` が保存され、非 TTY 実行に使ったバージョンと終端結果、権限、認証経路の確認結果が `docs/cli-contracts/research-notes.md` に記録される
 
 ### Requirement: agy API キーモードの呼び出し単位切替可否の検証記録
 Phase 0 調査では、`agy` の API キーモード（Google AI Studio）をユーザーのグローバル設定ファイル（`~/.gemini/antigravity-cli/settings.json`）を書き換えることなく呼び出し単位（フラグ・環境変数・設定ディレクトリ指定等）で切り替えられるかを検証し、その結果を `docs/cli-contracts/` に記録しなければならない（SHALL）。

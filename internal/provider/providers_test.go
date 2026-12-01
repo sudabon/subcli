@@ -114,8 +114,8 @@ func TestProviders_ChildEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("agy subscription strips API keys and routing override env vars", func(t *testing.T) {
-		env := agy.New("MY_GEMINI_KEY").ChildEnv(base, provider.AuthSubscription)
+	t.Run("agy headless subscription strips API keys and routing override env vars", func(t *testing.T) {
+		env := provider.HeadlessChildEnv(agy.New("MY_GEMINI_KEY"), base, provider.AuthSubscription)
 		for _, k := range []string{
 			"GEMINI_API_KEY",
 			"GOOGLE_API_KEY",
@@ -131,8 +131,8 @@ func TestProviders_ChildEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("agy api_key maps configured env var to GEMINI_API_KEY and strips overrides", func(t *testing.T) {
-		env := agy.New("MY_GEMINI_KEY").ChildEnv(base, provider.AuthAPIKey)
+	t.Run("agy headless api_key maps configured env var to GEMINI_API_KEY and strips overrides", func(t *testing.T) {
+		env := provider.HeadlessChildEnv(agy.New("MY_GEMINI_KEY"), base, provider.AuthAPIKey)
 		if val, ok := provider.LookupEnvSlice(env, "GEMINI_API_KEY"); !ok || val != "AIzaCustom" {
 			t.Errorf("GEMINI_API_KEY = %q (%v), want AIzaCustom", val, ok)
 		}

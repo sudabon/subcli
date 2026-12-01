@@ -127,6 +127,11 @@ case "$mode" in
     empty_stdout)
         exit "$exit_code"
         ;;
+    empty_terminal_id)
+        printf '{"event":"init","conversation_id":"fake-agy-init-001"}\n'
+        printf '{"event":"result","result":{"conversation_id":"","status":"SUCCESS","response":"hello"}}\n'
+        exit "$exit_code"
+        ;;
     malformed_result)
         printf '{"event":"init","conversation_id":"fake-agy-bad-001","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
         printf '{"event":"result","result":"not-an-object"}\n'

@@ -171,6 +171,7 @@ modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY enviro
 - 同梱の `agy changelog` で `1.5.20` における修正を確認済み:
   - 存在しない `--conversation <id>` を指定したヘッドレス実行（`-p` / `--input-format stream-json`）が終了コード `0` で新規会話を黙って開始してしまう不具合が修正され、セッションを作成せず非ゼロで `conversation "<id>" not found` エラーを返すようになった。
 - ローカル検証端末に導入されていた現行版は `1.5.21`（`agy changelog` 先頭エントリは `1.5.20`）。`subcli` のヘッドレス実行では解決済み `agy` バイナリの `--version` を時間上限付きで検証し、`1.5.20` 未満・判定不能・実行失敗の場合は依頼開始前に拒否する。
+- `1.5.20` は公式の macOS arm64 アーカイブの SHA-256 を照合し、一時ディレクトリで `--version` と `--help` を採取した。`--settings`、`--disable-slash-commands`、`--mode` および `--conversation` を確認した。以下の非 TTY 実行、権限制御、認証経路の実測には `1.5.21` を使用した。 [1.5.20 の契約スナップショット](agy-1.5.20.txt) · [公式リリース](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.20)
 
 ### 4.2 非 TTY パイプ実行・引数形式・異常系（Task 1.2）
 

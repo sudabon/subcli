@@ -91,16 +91,15 @@ func (r *TTYRenderer) Render(ev event.Event) error {
 		r.lastTextEndedNL = strings.HasSuffix(ev.Text, "\n")
 		return nil
 
-	case event.ToolCall:
+	case event.ToolCall, event.ToolResult:
+		line := FormatToolEvent(ev)
+		if line == "" {
+			return nil
+		}
 		if err := r.endTextLine(); err != nil {
 			return err
 		}
-		summary := summarizeToolInput(ev.ToolInput)
-		if summary != "" {
-			_, err := fmt.Fprintf(r.w, "%s tool: %s (%s)\n", r.prefix(ev.Provider), ev.ToolName, summary)
-			return err
-		}
-		_, err := fmt.Fprintf(r.w, "%s tool: %s\n", r.prefix(ev.Provider), ev.ToolName)
+		_, err := fmt.Fprintf(r.w, "%s %s\n", r.prefix(ev.Provider), line)
 		return err
 
 	case event.Usage:
@@ -168,6 +167,22 @@ func (r *TTYRenderer) prefix(prov string) string {
 		code = "\x1b[37m" // white
 	}
 	return code + label + "\x1b[0m"
+}
+
+// FormatToolEvent renders a tool call or failed tool result on one line.
+func FormatToolEvent(ev event.Event) string {
+	switch ev.Kind {
+	case event.ToolCall:
+		if summary := summarizeToolInput(ev.ToolInput); summary != "" {
+			return fmt.Sprintf("tool: %s (%s)", ev.ToolName, summary)
+		}
+		return "tool: " + ev.ToolName
+	case event.ToolResult:
+		if ev.ToolError != "" {
+			return fmt.Sprintf("tool error: %s: %s", ev.ToolName, strings.Join(strings.Fields(ev.ToolError), " "))
+		}
+	}
+	return ""
 }
 
 func summarizeToolInput(raw json.RawMessage) string {

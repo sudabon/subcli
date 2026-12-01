@@ -111,7 +111,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.Provider.ID() == "codex" && opts.Request.Prompt == "-" {
 		cmd.Stdin = strings.NewReader(opts.Request.Prompt)
 	}
-	cmd.Env = opts.Provider.ChildEnv(baseEnv, opts.Auth)
+	cmd.Env = provider.HeadlessChildEnv(opts.Provider, baseEnv, opts.Auth)
 	if opts.Request.Cwd != "" {
 		cmd.Dir = opts.Request.Cwd
 	}

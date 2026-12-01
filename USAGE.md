@@ -104,7 +104,7 @@ subcli open claude -- --model sonnet
 subcli open codex -- -m o3
 ```
 
-> **安全ガード**: `--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグは `open` の追加引数に含めても拒否されます。
+> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。
 
 ---
 
@@ -203,14 +203,14 @@ subcli run claude --no-store "Go の context.WithTimeout の使い方を簡潔�
 
 - **最低対応バージョン（`1.5.20` 以上）**: `run` / `resume` / `compare` / `chain` で `agy` を使用する場合、実際に起動する解決済み `agy` バイナリの `--version` を時間上限付きで事前確認します。`1.5.20` 未満・バージョン判定不能・確認失敗の場合は、他のプロバイダ（`claude` / `codex`）も含めて依頼を開始せずにエラー終了します。
 - **`read-only` / `edit` の権限制御と拒否時の扱い**:
-  - `--perm read-only`（既定）では `--mode plan`・`--disable-slash-commands` に加え、呼び出し単位の `--settings` で `toolPermission: "request-review"`、`allowNonWorkspaceAccess: false`、`permissions.deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]` を適用します。実測の `Deny > Ask > Allow` 優先規則により、ユーザーの保存済み設定に `permissions.allow` があってもワークスペースへの書き込み・シェル実行・MCP・URL 実行を拒否しつつ、`read_file` による読み取りを許可します（既存の `deny` / `ask` ルールも有効です）。権限制御や認証設定を適用できない条件では起動前にエラー終了します。
+  - `--perm read-only`（既定）では `--mode plan`・`--disable-slash-commands` に加え、呼び出し単位の `--settings` で `toolPermission: "request-review"`、`allowNonWorkspaceAccess: false`、`permissions.deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]` を適用します。実測の `Deny > Ask > Allow` 優先規則により、ユーザーの保存済み設定に `permissions.allow` があってもワークスペースへの書き込み・シェル実行・MCP・URL 実行を拒否しつつ、`read_file` による読み取りを許可します（既存の `deny` / `ask` ルールも有効です）。対応バージョンを確認できない場合や、この `--settings` を構築できない場合は依頼の開始前にエラーになります。
   - `--perm edit` では `--mode accept-edits` と `toolPermission: "request-review"`・`allowNonWorkspaceAccess: false` を指定し、ワークスペース内の編集を許可しつつ、保存済み設定の確認一括省略プリセット（`always-proceed` 等）の継承を防ぎます。`--mode auto` や `--dangerously-skip-permissions` は一切生成しません。
 - **認証モード別の経路とヘッドレス実行時の接続先**:
   - `auth = "subscription"` では呼び出し単位の `--settings` に `"modelProvider":""` を設定して公式アカウント経路を選択し、子プロセス環境から `GEMINI_API_KEY` / `GOOGLE_API_KEY` を除去します（`~/.gemini/antigravity-cli/settings.json` は読み書きしません）。事前に `subcli login agy` でログイン済みであることを前提とします。
   - `auth = "api_key"` では `--settings` に `"modelProvider":"gemini"` を設定し、設定ファイルの `api_key_env`（既定 `GEMINI_API_KEY`）の値を子プロセスの `GEMINI_API_KEY` として渡します（`GOOGLE_API_KEY` は除去）。
   - いずれのモードでも、認証経路・接続先・親会話選択を上書きする環境変数（`GOOGLE_GEMINI_BASE_URL`、`AGY_ADC_AUTH`、`AGY_ACCOUNT`、`AGY_BUSINESS_PAYGO_TIER`、`ANTIGRAVITY_*`）をヘッドレス起動時に除去し、Gemini API モードでは Google の既定エンドポイントのみを使用します。
 - **出力表示と終端検証**:
-  - ツール呼び出し（`tool_call`）の 1 行要約は実行中に逐次表示し、応答本文は途中の `text_delta` ではなく終端 `result.response` の最終応答を応答完了時に 1 回表示します（`compare` / `chain` でも同じ最終応答を使用します）。
+  - テキスト出力ではツール呼び出し（`tool_call`）を 1 行に要約し、失敗したツール結果は `tool error` として表示します。応答本文には終端 `result.response` の最終応答を使い、応答完了時に 1 回表示します。
   - 終了コード `0` でも終端 `result` が欠落・不正、または `resume` 時の会話 ID が一致しない場合は終了コード `1` で失敗とし、新規セッション保存や `chain` 後続段の起動は行いません。
 - **soft-deny の挙動**:
   - ヘッドレス実行中に承認が必要なツール操作（`Ask` 判定の `run_command` やワークスペース外への書き込み等）が試みられると、`agy` は操作を自動拒否（soft-deny）して実行を継続し、終了コード `0` で終了します（通知は stderr のみに出力されます）。
@@ -369,10 +369,10 @@ max_concurrency = 2
 
 ## 6. よくある質問・トラブルシューティング
 
-- **`agy` のバージョン不足エラー（`1.5.20 以上が必要です`）が表示される**
-  - `agy` のヘッドレス実行・セッション継続には公式 `agy` CLI `1.5.20` 以上が必要です。`agy update` などで公式 CLI を更新した後、`subcli doctor` でバージョンを確認してください。
+- **`agy` のバージョン確認でエラーが表示される**
+  - 確認が失敗した場合は、エラーに含まれるタイムアウトや CLI の診断を確認してください。`1.5.20` 未満の場合は `agy update` などで公式 CLI を更新し、`subcli doctor` でバージョンを確認してください。
 - **`agy` 実行後に `soft-deny` の警告が表示される**
-  - ヘッドレス実行では承認が必要なツール操作（コマンド実行やワークスペース外書き込みなど）が自動拒否されます。ワークスペース内の編集を行いたい場合は `--perm edit` を指定するか、公式 `agy` CLI の許可ルールを確認してください。
+  - ヘッドレス実行中に承認が必要なツール操作は自動拒否されます。必要な操作と対象に絞って、公式 `agy` CLI の設定の `permissions.allow` を確認してください。一致する `deny` / `ask` ルールは許可より優先され、`read-only` が指定する拒否ルールも優先されます。 [Antigravity CLI の権限制御](https://antigravity.google/docs/permissions/?tab=cli)
 - **公式 CLI が見つからないと表示される**
   - `subcli doctor` を実行し、対象の公式 CLI（`claude` / `codex` / `agy`）が `PATH` に通っているか確認してください。
 - **テストを実行したい**

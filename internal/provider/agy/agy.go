@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -31,9 +32,7 @@ var readOnlyDenyRules = []string{
 	"execute_url(*)",
 }
 
-var strippedEnvKeys = []string{
-	"GEMINI_API_KEY",
-	"GOOGLE_API_KEY",
+var headlessEnvOverrides = []string{
 	"GOOGLE_GEMINI_BASE_URL",
 	"AGY_ADC_AUTH",
 	"AGY_ACCOUNT",
@@ -171,9 +170,8 @@ func (a *Adapter) InteractiveArgv(extra []string) []string {
 	return out
 }
 
-// InteractiveAuthArgs pins API-key sessions to the Gemini backend and forwards
-// subscription arguments unchanged (dangerous permission-bypass flags are already
-// rejected by provider.InteractiveArgs).
+// InteractiveAuthArgs pins API-key sessions to the Gemini backend and checks
+// subscription settings for permission bypasses.
 func (a *Adapter) InteractiveAuthArgs(auth provider.AuthMode, extra []string) ([]string, error) {
 	switch auth {
 	case provider.AuthAPIKey:
@@ -185,10 +183,57 @@ func (a *Adapter) InteractiveAuthArgs(auth provider.AuthMode, extra []string) ([
 		}
 		return append([]string{"--settings", `{"modelProvider":"gemini"}`}, extra...), nil
 	case provider.AuthSubscription:
+		for i := 0; i < len(extra); i++ {
+			name, value, inline := strings.Cut(extra[i], "=")
+			if name != "--settings" && name != "-settings" {
+				continue
+			}
+			if !inline {
+				i++
+				if i == len(extra) {
+					return nil, errors.New("agy の --settings に値を指定してください")
+				}
+				value = extra[i]
+			}
+			if err := validateSubscriptionSettings(value); err != nil {
+				return nil, err
+			}
+		}
 		return a.InteractiveArgv(extra), nil
 	default:
 		return nil, fmt.Errorf("agy の認証モード %q は未対応です", auth)
 	}
+}
+
+func validateSubscriptionSettings(value string) error {
+	if value == "" {
+		return nil
+	}
+	data := []byte(value)
+	if !strings.HasPrefix(strings.TrimSpace(value), "{") {
+		info, err := os.Stat(value)
+		if err != nil {
+			return fmt.Errorf("agy の --settings ファイルを確認できませんでした: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("agy の --settings には JSON または通常のファイルを指定してください")
+		}
+		data, err = os.ReadFile(value)
+		if err != nil {
+			return fmt.Errorf("agy の --settings ファイルを読み込めませんでした: %w", err)
+		}
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return fmt.Errorf("agy の --settings は JSON オブジェクトを指定してください: %w", err)
+	}
+	for key, value := range settings {
+		permission, ok := value.(string)
+		if ok && strings.EqualFold(key, "toolPermission") && strings.EqualFold(permission, "always-proceed") {
+			return errors.New("権限確認をバイパスする agy の設定 (toolPermission=always-proceed) は subcli から渡せません")
+		}
+	}
+	return nil
 }
 
 // InteractiveMemoryArgs attaches the generated Antigravity rule projection
@@ -282,13 +327,18 @@ func mapExecutionMode(perm provider.Perm) (mode string, readOnly bool, err error
 
 func (a *Adapter) ChildEnv(base []string, auth provider.AuthMode) []string {
 	apiKeyVal, hasAPIKey := provider.LookupEnvSlice(base, a.apiKeyEnv)
-	cleaned := provider.FilterEnv(base, strippedEnvKeys...)
-	cleaned = provider.FilterEnvPrefix(cleaned, "ANTIGRAVITY_")
+	cleaned := provider.FilterEnv(base, "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 	if auth == provider.AuthAPIKey && hasAPIKey && apiKeyVal != "" {
 		return provider.SetEnv(cleaned, "GEMINI_API_KEY", apiKeyVal)
 	}
 	return cleaned
+}
+
+// HeadlessChildEnv also removes authentication, endpoint, and parent-session overrides.
+func (a *Adapter) HeadlessChildEnv(base []string, auth provider.AuthMode) []string {
+	cleaned := provider.FilterEnv(a.ChildEnv(base, auth), headlessEnvOverrides...)
+	return provider.FilterEnvPrefix(cleaned, "ANTIGRAVITY_")
 }
 
 func (a *Adapter) NeedsPTY() bool { return false }
@@ -374,6 +424,13 @@ func (a *Adapter) Parse(line []byte) ([]event.Event, error) {
 			if toolName == "" {
 				toolName = su.ToolName
 			}
+			resultText, toolError := formatToolResult(su.ToolInfo.Output, su.ToolInfo.Error)
+			if toolError == "" && su.State == "ERROR" {
+				toolError = strings.TrimSpace(resultText)
+				if toolError == "" {
+					toolError = "詳細なし"
+				}
+			}
 			return []event.Event{
 				{
 					Provider:  a.ID(),
@@ -389,7 +446,8 @@ func (a *Adapter) Parse(line []byte) ([]event.Event, error) {
 					Kind:      event.ToolResult,
 					SessionID: su.ConversationID,
 					ToolName:  toolName,
-					Text:      formatToolResult(su.ToolInfo.Output, su.ToolInfo.Error),
+					Text:      resultText,
+					ToolError: toolError,
 					Raw:       raw,
 					At:        at,
 				},
@@ -482,9 +540,9 @@ func isEmptyJSON(raw json.RawMessage) bool {
 	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
-func formatToolResult(output string, toolErr *agyToolError) string {
+func formatToolResult(output string, toolErr *agyToolError) (text, errorText string) {
 	if toolErr == nil {
-		return output
+		return output, ""
 	}
 	errStr := ""
 	switch {
@@ -496,12 +554,12 @@ func formatToolResult(output string, toolErr *agyToolError) string {
 		errStr = toolErr.Type
 	}
 	if errStr == "" {
-		return output
+		return output, ""
 	}
 	if output == "" {
-		return errStr
+		return errStr, errStr
 	}
-	return output + "\n" + errStr
+	return output + "\n" + errStr, errStr
 }
 
 func copyRaw(raw json.RawMessage) json.RawMessage {

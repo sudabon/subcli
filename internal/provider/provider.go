@@ -113,6 +113,16 @@ func InteractiveArgs(p Provider, auth AuthMode, extra []string) ([]string, error
 	return p.InteractiveArgv(extra), nil
 }
 
+// HeadlessChildEnv builds the environment for headless execution and its preflight checks.
+func HeadlessChildEnv(p Provider, base []string, auth AuthMode) []string {
+	if adapter, ok := p.(interface {
+		HeadlessChildEnv([]string, AuthMode) []string
+	}); ok {
+		return adapter.HeadlessChildEnv(base, auth)
+	}
+	return p.ChildEnv(base, auth)
+}
+
 // Registry holds registered providers in deterministic insertion order.
 type Registry struct {
 	order     []string

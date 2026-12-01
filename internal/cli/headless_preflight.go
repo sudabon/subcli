@@ -2,10 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os/exec"
+	"strings"
 	"time"
 
+	"github.com/sudabon/subcli/internal/logging"
 	"github.com/sudabon/subcli/internal/provider"
 )
 
@@ -26,23 +30,29 @@ func validateHeadlessVersion(
 	verCtx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
 
-	out, err := deps.RunCapture(verCtx, binPath, []string{"--version"}, prov.ChildEnv(baseEnv, auth))
+	out, err := deps.RunCapture(verCtx, binPath, []string{"--version"}, provider.HeadlessChildEnv(prov, baseEnv, auth))
+	if ctxErr := verCtx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) {
+			err = fmt.Errorf("タイムアウト: %w", err)
+		}
+		if output := strings.TrimSpace(out); output != "" {
+			err = fmt.Errorf("%w（CLI 出力: %q）", err, logging.Redact(output))
+		}
 		return fmt.Errorf("%s CLI (%s) のバージョン確認に失敗しました（%s 以上が必要です）: %w", prov.ID(), binPath, checker.MinHeadlessVersion(), err)
 	}
 	return checker.CheckHeadlessVersion(out)
 }
 
-func warnSoftDeny(w io.Writer, provID string, count int) {
+func warnSoftDeny(w io.Writer, label string, count int) {
 	if count <= 0 || w == nil {
 		return
 	}
-	fmt.Fprintf(w, "警告: %s のヘッドレス実行中に承認が必要なツール操作が自動拒否（soft-deny）されました（%d 件）。必要に応じて権限モード（--perm edit）または公式 CLI の許可ルールを確認してください。\n", provID, count)
+	fmt.Fprintf(w, "警告: %s のヘッドレス実行中に承認が必要なツール操作が自動拒否（soft-deny）されました（%d 件）。必要な操作に絞って公式 CLI の permissions.allow を確認してください。\n", label, count)
 }
 
 func warnSoftDenyStep(w io.Writer, stepIndex int, provID string, count int) {
-	if count <= 0 || w == nil {
-		return
-	}
-	fmt.Fprintf(w, "警告: ステップ %d (%s) のヘッドレス実行中に承認が必要なツール操作が自動拒否（soft-deny）されました（%d 件）。必要に応じて権限モード（--perm edit）または公式 CLI の許可ルールを確認してください。\n", stepIndex+1, provID, count)
+	warnSoftDeny(w, fmt.Sprintf("ステップ %d (%s)", stepIndex+1, provID), count)
 }

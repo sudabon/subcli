@@ -14,7 +14,7 @@ Google Antigravity 公式 `agy` CLI を未改変のままヘッドレスおよ�
 - モデル指定時の `--model <model>`
 - セッション継続時の `--conversation <conversation_id>`
 
-`--mode` は常に明示し、`--perm` の `read-only`（未指定を含む）を `--mode plan` に、`edit` を `--mode accept-edits` に変換しなければならない（SHALL）。`read-only` では、読み取りを行える状態で、既存の許可ルールがあってもエージェントのファイル書き込みと、シェルや拡張ツールを介した変更を拒否できる公式の権限制御を適用しなければならない（MUST）。この構成が検証できない環境では、`read-only` での実行を事前に拒否しなければならない（MUST）。次の 3 つは、いかなる条件でも行ってはならない（MUST NOT）。
+`--mode` は常に明示し、`--perm` の `read-only`（未指定を含む）を `--mode plan` に、`edit` を `--mode accept-edits` に変換しなければならない（SHALL）。`read-only` では、読み取りを行える状態で、既存の許可ルールがあってもエージェントのファイル書き込みと、シェルや拡張ツールを介した変更を拒否できる公式の権限制御を適用しなければならない（MUST）。`read-only` の起動前には、対象バイナリが最低対応バージョンを満たすことを確認し、拒否ルールを含む呼び出し単位の `--settings` を構築しなければならない（MUST）。次の 3 つは、いかなる条件でも行ってはならない（MUST NOT）。
 - `--mode` の省略
 - `--mode auto` の出力
 - 権限確認をバイパスするフラグ（`--dangerously-skip-permissions` 等）の出力
@@ -31,8 +31,8 @@ Google Antigravity 公式 `agy` CLI を未改変のままヘッドレスおよ�
 - **WHEN** ユーザー設定でファイル書き込みやコマンド実行が許可されている環境で `agy` を `--perm read-only` で実行する
 - **THEN** エージェントは対象を読み取ることができ、ワークスペースを変更する操作は拒否される
 
-#### Scenario: 読み取り専用の適用条件を満たせない場合の拒否
-- **WHEN** 公式 CLI の起動設定で `read-only` の制御を適用できない
+#### Scenario: 読み取り専用の事前検証に失敗した場合の拒否
+- **WHEN** `read-only` 実行で対応バージョンを確認できないか、拒否ルールを含む `--settings` を構築できない
 - **THEN** システムは理由を表示して非ゼロ終了し、ヘッドレスの依頼を開始しない
 
 #### Scenario: edit 権限およびセッション継続時の引数生成
@@ -67,7 +67,7 @@ Google Antigravity 公式 `agy` CLI を未改変のままヘッドレスおよ�
 - **THEN** システムは必要なバージョンを表示し、`agy -p` を起動せずに失敗を返す
 
 ### Requirement: agy 子プロセス環境変数の認証モード分離
-`agy` アダプタは、`auth = "subscription"` 時に子プロセス環境変数から `GEMINI_API_KEY` および `GOOGLE_API_KEY` を必ず除去しなければならない（MUST）。`auth = "api_key"` 時は設定で指定された環境変数（`api_key_env`、既定 `GEMINI_API_KEY`）から値を読み取り、`GEMINI_API_KEY` として子プロセスへ渡さなければならない（SHALL）。ヘッドレス起動時は、選んだ認証経路や接続先を上書きする環境変数のうち、実機で影響を確認したものを除去しなければならない（MUST）。Gemini API の呼び出しは Google の既定エンドポイントを使用する。
+`agy` アダプタは、`auth = "subscription"` 時に子プロセス環境変数から `GEMINI_API_KEY` および `GOOGLE_API_KEY` を必ず除去しなければならない（MUST）。`auth = "api_key"` 時は設定で指定された環境変数（`api_key_env`、既定 `GEMINI_API_KEY`）から値を読み取り、`GEMINI_API_KEY` として子プロセスへ渡さなければならない（SHALL）。ヘッドレス実行およびそのバージョン確認では、選んだ認証経路や接続先を上書きする環境変数のうち、実機で影響を確認したものを除去しなければならない（MUST）。ヘッドレスの Gemini API 呼び出しは Google の既定エンドポイントを使用する。
 
 #### Scenario: サブスクモードでの API キー環境変数除去
 - **WHEN** シェル環境に `GEMINI_API_KEY` と `GOOGLE_API_KEY` が設定されている状態で、`auth = "subscription"` の `agy` 子プロセス環境を構築する
@@ -81,7 +81,7 @@ Google Antigravity 公式 `agy` CLI を未改変のままヘッドレスおよ�
 `agy` アダプタは、`--output-format stream-json` の各 NDJSON 行を、行をまたぐ状態を持たずに以下の正規化イベントへ変換しなければならない（SHALL）。各行のペイロードは `event` と同名のキーの下にネストされている。
 - `event = "init"` → `session_started`（`SessionID` = 行トップレベルの `conversation_id`）
 - `event = "step_update"` かつ `step_update.step_type = "agent_response"` → `unknown` として生データを保持する
-- `event = "step_update"` かつ `step_type = "tool"`、`state = "DONE"` で `tool_info` を含む → `tool_call` と `tool_result` をこの順に出力する。`tool_info.error` がある場合は、その内容を `tool_result` に含める
+- `event = "step_update"` かつ `step_type = "tool"`、`state` が `"DONE"` または `"ERROR"` で `tool_info` を含む → `tool_call` と `tool_result` をこの順に出力する。`tool_info.error` がある場合は、その内容を `tool_result` に含める。失敗したツール結果はテキスト表示で `tool error` と表示する
 - `event = "step_update"` かつ `step_type = "tool"`、`state = "ACTIVE"` → `unknown`
 - `event = "result"` → 次のとおり変換する
   - `result.usage` がある場合は `usage`（`input_tokens` / `output_tokens`）
@@ -111,9 +111,9 @@ Google Antigravity 公式 `agy` CLI を未改変のままヘッドレスおよ�
 ### Requirement: agy の soft-deny 通知の表示
 `subcli` は、`agy` の stderr で検出した soft-deny を `run` / `resume` / `compare` / `chain` の警告として標準エラー出力に表示しなければならない（SHALL）。後続の診断で通知が stderr バッファから押し出されても、検出結果を保持する。`--json` 指定時も標準出力は正規化イベントの JSONL とする。警告による終了コードの変更を行ってはならない（MUST NOT）。
 
-#### Scenario: read-only 実行での書き込み拒否の通知
+#### Scenario: 承認が必要な操作の soft-deny 通知
 - **WHEN** `agy` が承認を得られない操作に対し soft-deny 通知を stderr に出して、正常な終端結果と終了コード 0 を返す
-- **THEN** `subcli` は soft-deny された旨の警告を標準エラー出力に表示し、終了コードは 0 のままとなる
+- **THEN** `subcli` は標準エラー出力に soft-deny の警告を表示し、必要な操作に絞って `permissions.allow` を確認するよう案内する。終了コードは 0 のままとなる
 
 #### Scenario: --json 指定時の soft-deny 通知
 - **WHEN** `--json` を指定した `run` で `agy` が soft-deny 通知を stderr に出して終了コード 0 で終了する

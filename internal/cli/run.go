@@ -236,7 +236,11 @@ func finalizeHeadlessExit(deps *Deps, provID string, res runner.Result, runErr e
 			fmt.Fprintln(deps.Stderr)
 		}
 	}
-	if runErr != nil && !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) {
+	// Only the runner's cancellation flags select the execution timeout messages.
+	// Preflight failures carry their own diagnostic and use the normal error path.
+	executionInterrupted := (res.Canceled && errors.Is(runErr, context.Canceled)) ||
+		(res.TimedOut && errors.Is(runErr, context.DeadlineExceeded))
+	if runErr != nil && !executionInterrupted {
 		if errors.Is(runErr, provider.ErrUnsupported) {
 			return fmt.Errorf("%s はヘッドレス実行に対応していません", provID)
 		}

@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/sudabon/subcli/internal/config"
-	"github.com/sudabon/subcli/internal/event"
 	"github.com/sudabon/subcli/internal/policy"
 	"github.com/sudabon/subcli/internal/provider"
 	"github.com/sudabon/subcli/internal/render"
@@ -209,10 +208,10 @@ func parseProviderList(flagName, raw string) ([]string, error) {
 }
 
 func buildCompareColumn(out runner.CompareOutcome) render.CompareColumn {
-	var tools []string
+	var toolLines []string
 	for _, ev := range out.Events {
-		if ev.Kind == event.ToolCall {
-			tools = append(tools, render.SummarizeToolEvent(ev))
+		if line := render.FormatToolEvent(ev); line != "" {
+			toolLines = append(toolLines, line)
 		}
 	}
 
@@ -234,14 +233,14 @@ func buildCompareColumn(out runner.CompareOutcome) render.CompareColumn {
 	}
 
 	return render.CompareColumn{
-		Index:    out.Index,
-		Provider: out.Provider,
-		Auth:     out.Auth,
-		Text:     out.Text,
-		Tools:    tools,
-		Usage:    out.Usage,
-		ExitCode: out.Result.ExitCode,
-		ErrText:  strings.Join(errParts, "\n"),
+		Index:     out.Index,
+		Provider:  out.Provider,
+		Auth:      out.Auth,
+		Text:      out.Text,
+		ToolLines: toolLines,
+		Usage:     out.Usage,
+		ExitCode:  out.Result.ExitCode,
+		ErrText:   strings.Join(errParts, "\n"),
 	}
 }
 

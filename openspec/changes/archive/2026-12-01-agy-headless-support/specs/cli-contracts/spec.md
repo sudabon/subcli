@@ -10,5 +10,5 @@
 - **THEN** `testdata/<provider>/` 配下に成功・ツール使用・エラーの 3 パターンに対応する `.ndjson` ファイルが保存され、トークンや API キー、個人固有の情報が含まれないことが確認されている
 
 #### Scenario: agy 最新 CLI 契約と非 TTY 出力挙動の記録
-- **WHEN** 最低対応版 `1.5.20` と検証に使う現行の公式 `agy` について、`--version`・`--help` と非 TTY のヘッドレス実行を検証する
-- **THEN** 検証に使った版の `docs/cli-contracts/agy-<version>.txt` が保存され、バージョン別の終端結果、権限、認証経路の確認結果が `docs/cli-contracts/research-notes.md` に記録される
+- **WHEN** 最低対応版 `1.5.20` と検証に使う現行の公式 `agy` の `--version`・`--help` を採取し、現行版で非 TTY のヘッドレス実行を検証する
+- **THEN** 両バージョンの `docs/cli-contracts/agy-<version>.txt` が保存され、非 TTY 実行に使ったバージョンと終端結果、権限、認証経路の確認結果が `docs/cli-contracts/research-notes.md` に記録される

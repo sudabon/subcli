@@ -2,7 +2,7 @@
 
 ## 1. CLI 契約更新・実機検証・fixture 採取
 
-- [x] 1.1 先行のポリシー改定が適用先にあり、両認証モードで `agy` のヘッドレス操作が許可されていることを確認する。最低対応版 `1.5.20` と検証に使う現行版の `--version` と `--help` を `docs/cli-contracts/agy-<version>.txt` に保存する
+- [x] 1.1 先行のポリシー改定が適用先にあり、両認証モードで `agy` のヘッドレス操作が許可されていることを確認する。最低対応版 `1.5.20` と実行検証に使った `1.5.21` の `--version` と `--help` を `docs/cli-contracts/agy-1.5.20.txt` と `docs/cli-contracts/agy-1.5.21.txt` に保存する
 - [x] 1.2 `subcli` と同じく stdin を継承せず、stdout と stderr を分離した非 TTY 子プロセスで `agy -p --output-format stream-json` を実行する。以下の確認結果を `docs/cli-contracts/research-notes.md` に記録する
   - 終端 `result` と会話 ID の有無、出力欠落や停止（`google-antigravity/antigravity-cli#76`）の再現有無と検証した OS・バージョン
   - 先頭が `-` のプロンプトが値として渡ること、および `/` で始まるプロンプトが `--disable-slash-commands` で本文として扱われること
@@ -30,7 +30,7 @@
   - タスク 1.2 で確定した形式でのプロンプト受け渡し
   - `--output-format stream-json`
   - 常に明示する `--mode plan|accept-edits`
-  - タスク 1.3 で検証した `read-only` の権限制御と、適用できない場合の起動前エラー
+  - タスク 1.3 で検証した `read-only` の権限制御。対応バージョン確認（タスク 2.2）または `--settings` の構築に失敗した場合は起動前にエラーにする
   - `--disable-slash-commands`
   - `--model`、`--conversation`
   - 認証経路と権限制御を指定する一つの `--settings` オーバーライド
