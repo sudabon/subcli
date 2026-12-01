@@ -162,7 +162,7 @@ func TestDoctorReportsMissingAPIKeys(t *testing.T) {
 	}
 }
 
-func TestOpenAgySubscriptionRejectsHeadlessArgs(t *testing.T) {
+func TestOpenAgySubscriptionForwardsOfficialArgsAndRejectsDangerousFlags(t *testing.T) {
 	deps := testDeps(t)
 	var launched []string
 	deps.ExecReplace = func(_ string, argv, _ []string) error {
@@ -176,20 +176,39 @@ func TestOpenAgySubscriptionRejectsHeadlessArgs(t *testing.T) {
 	}
 
 	for _, extra := range [][]string{
-		{"-p", "task", "--output-format", "stream-json"},
-		{"--prompt=task"},
-		{"acp"},
+		{"-r", "conv-1"},
 		{"--remote-control"},
+		{"acp"},
+		{"-p", "task", "--output-format", "stream-json"},
 	} {
 		deps := testDeps(t)
+		var got []string
 		deps.ExecReplace = func(_ string, argv, _ []string) error {
-			t.Fatalf("launched agy with %q", argv)
+			got = argv
 			return nil
 		}
 		cmd := NewRootCmd(deps)
 		cmd.SetArgs(append([]string{"open", "agy", "--no-memory", "--"}, extra...))
+		want := append([]string{"agy"}, extra...)
+		if err := cmd.Execute(); err != nil || !slices.Equal(got, want) {
+			t.Errorf("open agy -- %q: argv=%q, err=%v; want %q", extra, got, err, want)
+		}
+	}
+
+	for _, dangerous := range [][]string{
+		{"--dangerously-skip-permissions"},
+		{"-dangerously-skip-permissions"},
+		{"--yolo"},
+	} {
+		deps := testDeps(t)
+		deps.ExecReplace = func(_ string, argv, _ []string) error {
+			t.Fatalf("launched agy with dangerous flag %q", argv)
+			return nil
+		}
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs(append([]string{"open", "agy", "--no-memory", "--"}, dangerous...))
 		if err := cmd.Execute(); err == nil {
-			t.Errorf("open agy -- %q was accepted", extra)
+			t.Errorf("open agy -- %q was accepted", dangerous)
 		}
 	}
 }

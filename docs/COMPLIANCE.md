@@ -1,6 +1,6 @@
 # subcli Compliance & Terms Summary
 
-Confirmed-Date: 2026-11-22
+Confirmed-Date: 2026-12-01
 
 > **注意**: 本書は各社の公開ドキュメントおよび公式フォーラムでの回答をもとに整理した設計上の遵守方針であり、法的助言ではありません。各社の方針は随時更新されるため、月 1 回または各公式 CLI のメジャー更新時に必ず参照 URL を再確認し、本書の `Confirmed-Date` と `internal/policy/matrix.go` を更新してください。
 
@@ -15,7 +15,7 @@ Confirmed-Date: 2026-11-22
 
 ---
 
-## 2. 各社の公式見解（要約・2026-11-22 再確認）
+## 2. 各社の公式見解（要約・2026-12-01 再確認）
 
 ### 2.1 Anthropic（Claude Code）
 
@@ -34,42 +34,45 @@ Confirmed-Date: 2026-11-22
 
 ### 2.3 Google（Antigravity CLI）
 
-- **Antigravity サブスクリプション（Google AI Pro / Ultra）**と **Google AI Studio API キー（従量課金）**は別個の利用枠・契約体系である。
-- 公式 FAQ（2026-11-22 再確認）:
-  - サードパーティ製ソフトウェアやツールから Antigravity ログインを利用してアクセスする行為は利用規約違反であり、アカウント停止・終了の対象となり得る。
-  - `agy -p`（ヘッドレスモード）は直接のスクリプトおよび CI ワークフロー向けであり、サードパーティ製コーディングエージェントやアプリケーション内で `agy` をラップすること、アカウントローテーションを自動化することはコンシューマープランではサポート外。
-  - サードパーティ製エージェント等から Gemini を利用する場合は、**Google AI Studio API キー**または **Gemini Enterprise** の利用が公式に推奨されている。
-- 公式フォーラム回答（2026-10-19 / 2026-10-26）:
-  - コンシューマープランのパススルーやパートナー OAuth は提供されていない。
-  - 外部 AI が自律的に `agy` を起動し出力を読んで次の実行を指示するマルチエージェント自動ループやサードパーティアプリへの組み込みは不可。
-- 既知の不具合（`google-antigravity/antigravity-cli#76`）: 非 TTY の stdout で `agy -p` の出力が欠落する問題が報告されている。
+- **Antigravity サブスクリプション（Google AI Pro / Ultra 等）**と **Google AI Studio API キー（従量課金）**は別個の利用枠・契約体系である。
+- 公式追加利用規約（`https://antigravity.google/terms/`）および公式 FAQ（`https://antigravity.google/docs/faq`）（2026-12-01 再確認）:
+  - **明示的に許可される利用**: **未改変の Antigravity ハーネス**をサポートされたインターフェース経由で利用すること（例: Agent Client Protocol 等のサードパーティ UI でラップする、**別のハーネスからツールやサブエージェントとして呼び出す**、**Antigravity CLI をヘッドレスモード `agy -p` で実行する**、カスタムエージェント・MCP サーバ・スキル・ルール・フック・プラグイン等の公式拡張機構で構成する）。
+  - **引き続き禁止される利用**:
+    - (a) Antigravity が提供する利用権や資格情報（OAuth トークン等）を公式 Antigravity ランタイム外のサードパーティ製ソフトウェア・ツール内で直接利用すること。
+    - (b) Antigravity ランタイムを改変・バイパスすること、または外部エージェントループや推論バックエンド向けの **raw model proxy（生モデル中継）** としてハーネスを転用すること。
+    - (c) 個人の利用権を複数ユーザー間で共有・プーリング・再販すること。
+  - **制裁範囲**: 規約違反時の停止措置は Antigravity へのアクセスに限定され（異議申し立て経路あり）、Google アカウント全体（Gmail や Drive 等）には影響しない。
+  - **サードパーティモデルの扱い**: Antigravity 内でサードパーティ製または OSS モデルをメインエージェントモデルに選択した場合、そのモデルの利用規約（Anthropic モデルの場合は Anthropic Commercial Terms）が適用される。
+  - 外部のサードパーティ製エージェントを Antigravity 外から Gemini モデルへ直接接続する場合は、引き続き **Google AI Studio API キー**または **Gemini Enterprise Agent Platform** が必要。
+- 既知の不具合（`google-antigravity/antigravity-cli#76`）: 旧版で非 TTY の stdout 出力欠落が報告されていたが、`1.1.1` で修正済み。`agy 1.5.21`（macOS）での非 TTY 実機検証でも再現せず、`subcli` 側でも終端 `result` と会話 ID を検証して欠落を検出する。
 
 ---
 
 ## 3. 許可マトリクス方針（`subcli` の実装境界）
 
-`agy`（subscription）を自作 CLI からヘッドレス呼び出しする構成は「個人のスクリプト」と「`agy` ラッパーアプリ」のグレーゾーンに該当するため、**v1 では `agy`（subscription）は `login` / `open`（TTY かつ他 AI エージェント配下でない場合のみ）に厳格に限定する**。API キーモードでは Gemini バックエンドでの対話起動に対応する。ヘッドレス操作はアルファ版では未実装。
+2026-12-01 確認の改定規約および FAQ により、未改変の公式 `agy` バイナリを公式インターフェース（対話・ヘッドレス `agy -p`・他ハーネスからの呼び出し）で起動する構成は明示的に許可された。そのため、`policy.Check()` では `agy`（subscription）についても `claude` / `codex` と同様に全操作（`login` / `open` / `run` / `resume` / `compare` / `chain`）を許可し、他 AI エージェント配下禁止・直接 TTY 必須制約および `open` の厳格な追加引数ホワイトリストを撤廃した。`agy` のヘッドレス実行は最低対応バージョン `1.5.20` 以上を事前確認したうえで実行する。
 
-凡例: `✅` 許可（実装する） / `—` 未対応 / `❌` 拒否（`policy.Check()` で実行前エラー）
+一方で、改定規約でも引き続き禁止される **(a) 認証情報への接触・流用、(b) ランタイム改変・raw model proxy 化、(c) 複数アカウント共有/プーリング** を防ぐため、認証ファイル非接触・`chain` の 2〜3 段固定/非循環制限・単一アカウント制約・HTTP/MCP サーバ化禁止・危険フラグ遮断は維持する。
+
+凡例: `✅` 許可（実装済み） / `❌` 拒否（`policy.Check()` で実行前エラー）
 
 | 操作 | `claude` (subscription) | `codex` (subscription) | `agy` (subscription) | `agy` (api_key) |
 | --- | :---: | :---: | :---: | :---: |
-| `login`（公式ログイン起動） | ✅ | ✅ | ✅ ※1 | ❌ ※3 |
-| `open`（対話 TUI へ `exec` 置換） | ✅ | ✅ | ✅ ※1 | ✅ |
-| `run`（ヘッドレス単発） | ✅ | ✅ | ❌ ※2 | — |
-| `resume`（セッション継続） | ✅ | ✅ | ❌ ※2 | — |
-| `compare`（並列比較） | ✅ | ✅ | ❌ | — |
-| `chain`（最大 3 段の直列連携・ループなし） | ✅ | ✅ | ❌ | — |
+| `login`（公式ログイン起動） | ✅ | ✅ | ✅ | ❌ ※1 |
+| `open`（対話 TUI へ `exec` 置換） | ✅ | ✅ | ✅ | ✅ |
+| `run`（ヘッドレス単発） | ✅ | ✅ | ✅ ※2 | ✅ ※2 |
+| `resume`（セッション継続） | ✅ | ✅ | ✅ ※2 | ✅ ※2 |
+| `compare`（並列比較） | ✅ | ✅ | ✅ ※2 | ✅ ※2 |
+| `chain`（最大 3 段の直列連携・ループなし） | ✅ | ✅ | ✅ ※2 | ✅ ※2 |
 | 複数アカウントの自動切替 | ❌ | ❌ | ❌ | ❌ |
 | サーバ / MCP / HTTP 外部公開 | ❌ | ❌ | ❌ | ❌ |
 
-- **※1**: 標準入力・標準出力がともに TTY で、他の AI エージェント配下でないことを確認できた場合のみ許可。
-- **※2**: v1 では未実装・コードで拒否。
-- **※3**: API キーモードは公式ログインを使わないため拒否。
+- **※1**: API キーモードは公式ログインを使わないため拒否（`claude` / `codex` の `api_key` モードも同様）。
+- **※2**: 公式 `agy` CLI `1.5.20` 以上が必要。呼び出し単位の `--settings` で認証経路・権限制御を分離し、`~/.gemini/antigravity-cli/settings.json` や認証ファイルには一切触れない。
 
 ---
 
-## 4. 参照 URL 一覧（2026-11-22 HTTP 200 および内容再確認済み）
+## 4. 参照 URL 一覧（2026-12-01 再確認済み）
 
 ### Anthropic
 - Claude Code Legal and compliance（認証と資格情報の利用）:
@@ -84,18 +87,15 @@ Confirmed-Date: 2026-11-22
   https://developers.openai.com/codex/noninteractive
 
 ### Google
-- Antigravity FAQ:
+- Antigravity Terms（2026-12-01 原文再確認済み）:
+  https://antigravity.google/terms/
+- Antigravity FAQ（2026-12-01 原文再確認済み）:
   https://antigravity.google/docs/faq
-- Antigravity CLI Headless mode:
+- Antigravity CLI Headless mode（2026-12-01 原文再確認済み）:
   https://antigravity.google/docs/cli/headless
-- Antigravity Terms:
-  https://antigravity.google/terms
-- Google AI Developers Forum（サードパーティ拡張とコンシューマープラン、2026-10-19）:
-  https://discuss.ai.google.dev/t/supported-gemini-subscription-access-for-a-third-party-vs-code-extension/189889/2
-- Google AI Developers Forum（CI と外部 AI、Case A / Case B、2026-10-26）:
-  https://discuss.ai.google.dev/t/consumer-plan-does-my-own-deterministic-ci-remain-permitted-if-its-test-input-is-prepared-by-another-ai/194998/2
 - 既知の不具合（非 TTY での出力欠落）:
   https://github.com/google-antigravity/antigravity-cli/issues/76
+- （参考・旧方針）2026-10 時点の Google AI Developers Forum 回答は上記の改定規約・FAQ により置き換えられた。
 
 ---
 

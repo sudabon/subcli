@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sudabon/subcli/internal/config"
 	"github.com/sudabon/subcli/internal/event"
 	"github.com/sudabon/subcli/internal/provider"
 	"github.com/sudabon/subcli/internal/render"
@@ -156,29 +157,117 @@ func TestRunCmd_InvalidPermAndPolicyCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("policy denies agy subscription run before launching child", func(t *testing.T) {
+	t.Run("agy api_key missing env fails before LookPath and version check", func(t *testing.T) {
 		lookedUp := false
+		versionChecked := false
 		var stderr bytes.Buffer
 		deps := testDeps(t)
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Agy.Auth = provider.AuthAPIKey
+			cfg.Providers.Agy.APIKeyEnv = "MISSING_GEMINI_KEY"
+			return cfg, nil
+		}
 		deps.LookPath = func(file string) (string, error) {
 			lookedUp = true
 			return "/usr/bin/" + file, nil
+		}
+		deps.RunCapture = func(context.Context, string, []string, []string) (string, error) {
+			versionChecked = true
+			return "1.5.21", nil
 		}
 		deps.Stdout = &bytes.Buffer{}
 		deps.Stderr = &stderr
 		cmd := NewRootCmd(deps)
 		cmd.SetArgs([]string{"run", "agy", "hello"})
 		err := cmd.Execute()
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-			t.Fatalf("expected non-zero ExitError for agy subscription run, got %v", err)
+		if err == nil || !strings.Contains(err.Error(), "MISSING_GEMINI_KEY") {
+			t.Fatalf("expected missing API key error, got %v (stderr=%s)", err, stderr.String())
 		}
-		if lookedUp {
-			t.Fatalf("LookPath must not be called when policy denies run")
+		if lookedUp || versionChecked {
+			t.Fatalf("LookPath (%v) and version check (%v) must not run before API key validation", lookedUp, versionChecked)
 		}
-		if !strings.Contains(stderr.String(), "https://") {
-			t.Errorf("expected policy denial with DocURL on stderr, got: %s", stderr.String())
+	})
+
+	t.Run("agy version check accepts 1.5.20 and rejects old, unparseable, or failing versions", func(t *testing.T) {
+		t.Run("accepts minimum supported 1.5.20", func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.Environ = func() []string {
+				return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_VERSION", "1.5.20")
+			}
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"run", "agy", "--no-store", "hello"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("run agy with 1.5.20 failed: %v (stderr=%s)", err, stderr.String())
+			}
+		})
+
+		cases := []struct {
+			name string
+			env  []string
+		}{
+			{name: "old version 1.5.19", env: []string{"FAKE_CLI_AGY_VERSION=1.5.19"}},
+			{name: "unparseable version", env: []string{"FAKE_CLI_AGY_VERSION=agy-dev"}},
+			{name: "version command failure", env: []string{"FAKE_CLI_AGY_VERSION_EXIT_CODE=2", "FAKE_CLI_AGY_VERSION_STDERR=broken binary"}},
 		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				invLog := filepath.Join(t.TempDir(), "invocations.log")
+				baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+				for _, kv := range tc.env {
+					k, v, _ := strings.Cut(kv, "=")
+					baseEnv = provider.SetEnv(baseEnv, k, v)
+				}
+				var stderr bytes.Buffer
+				deps := testDeps(t)
+				deps.Environ = func() []string { return baseEnv }
+				deps.Stdout = &bytes.Buffer{}
+				deps.Stderr = &stderr
+				cmd := NewRootCmd(deps)
+				cmd.SetArgs([]string{"run", "agy", "--no-store", "hello"})
+				err := cmd.Execute()
+				if err == nil || !strings.Contains(err.Error(), "1.5.20") {
+					t.Fatalf("expected version error mentioning 1.5.20, got %v (stderr=%s)", err, stderr.String())
+				}
+				if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+					t.Fatalf("agy headless execution must not start when version check fails")
+				}
+			})
+		}
+
+		t.Run("resume rejects old agy version before launching child", func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_VERSION", "1.5.19")
+			deps := testDeps(t)
+			st, err := deps.OpenStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := st.Create(context.Background(), session.Record{
+				Provider:          "agy",
+				ProviderSessionID: "conv-resume-ver-1",
+				Cwd:               t.TempDir(),
+				CreatedAt:         deps.Now(),
+				LastRunAt:         deps.Now(),
+			})
+			_ = st.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps.Environ = func() []string { return baseEnv }
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"resume", rec.ID, "continue"})
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "1.5.20") {
+				t.Fatalf("expected version error mentioning 1.5.20 on resume, got %v", err)
+			}
+			if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+				t.Fatalf("resume must not launch agy when version check fails")
+			}
+		})
 	})
 }
 
@@ -393,7 +482,7 @@ func TestRunSessionsResume_RoundTrip_ClaudeAndCodex(t *testing.T) {
 }
 
 func TestTerminalProviderErrorWithSuccessfulChild(t *testing.T) {
-	for _, provID := range []string{"claude", "codex"} {
+	for _, provID := range []string{"claude", "codex", "agy"} {
 		for _, op := range []string{"run", "compare", "chain"} {
 			t.Run(provID+"/"+op, func(t *testing.T) {
 				deps := testDeps(t)
@@ -481,4 +570,321 @@ func TestResumePrelaunchFailurePreservesLastRun(t *testing.T) {
 	if err != nil || !got.LastRunAt.Equal(last) {
 		t.Fatalf("last_run_at = %v, err = %v", got.LastRunAt, err)
 	}
+}
+
+func TestRunSessionsResume_RoundTrip_Agy(t *testing.T) {
+	for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+		t.Run(string(auth), func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "sessions.db")
+			openStore := func() (*session.Store, error) {
+				return session.Open(dbPath)
+			}
+			workDir := t.TempDir()
+			argsFile := filepath.Join(t.TempDir(), "agy-args.txt")
+			envFile := filepath.Join(t.TempDir(), "agy-env.txt")
+			now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+			baseEnv := fakeCLIEnv()
+			baseEnv = provider.SetEnv(baseEnv, "CUSTOM_GEMINI_KEY", "AIzaAgyTestKey")
+			baseEnv = provider.SetEnv(baseEnv, "GEMINI_API_KEY", "AIzaAmbientKey")
+			baseEnv = provider.SetEnv(baseEnv, "GOOGLE_API_KEY", "AIzaAmbientGoogle")
+			baseEnv = provider.SetEnv(baseEnv, "GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9999")
+			baseEnv = provider.SetEnv(baseEnv, "AGY_ADC_AUTH", "true")
+			baseEnv = provider.SetEnv(baseEnv, "ANTIGRAVITY_CONVERSATION_ID", "parent-conv-99")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_INIT_CONV_ID", "init-only-id")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_CONV_ID", "terminal-agy-conv-001")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_TEXT", "final agy reply")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_INTERMEDIATE_DELTA", "intermediate draft should not appear")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_RECORD_ARGS", argsFile)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_RECORD_ENV", envFile)
+
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.LoadConfig = func() (config.Config, error) {
+				cfg := config.Default()
+				cfg.Providers.Agy.Auth = auth
+				cfg.Providers.Agy.APIKeyEnv = "CUSTOM_GEMINI_KEY"
+				return cfg, nil
+			}
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return workDir, nil }
+			deps.OpenStore = openStore
+			deps.Now = func() time.Time { return now }
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
+
+			// 1. run agy
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"run", "agy", "--model", "Gemini 4 Neon (High)", "要約して"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("run agy (%s) error: %v (stderr=%s)", auth, err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "final agy reply") {
+				t.Errorf("stdout missing final response:\n%s", stdout.String())
+			}
+			if strings.Contains(stdout.String(), "intermediate draft should not appear") {
+				t.Errorf("stdout must not include intermediate text_delta:\n%s", stdout.String())
+			}
+
+			recordedArgs, _ := os.ReadFile(argsFile)
+			argsStr := string(recordedArgs)
+			for _, want := range []string{
+				"--print=要約して\n",
+				"--output-format\nstream-json\n",
+				"--mode\nplan\n",
+				"--disable-slash-commands\n",
+				"--model\nGemini 4 Neon (High)\n",
+			} {
+				if !strings.Contains(argsStr, want) {
+					t.Errorf("recorded args missing %q:\n%s", want, argsStr)
+				}
+			}
+			if auth == provider.AuthAPIKey {
+				if !strings.Contains(argsStr, `"modelProvider":"gemini"`) {
+					t.Errorf("api_key args missing modelProvider=gemini:\n%s", argsStr)
+				}
+			} else {
+				if !strings.Contains(argsStr, `"modelProvider":""`) {
+					t.Errorf("subscription args missing modelProvider=\"\":\n%s", argsStr)
+				}
+			}
+
+			recordedEnv, _ := os.ReadFile(envFile)
+			envLines := strings.Split(strings.TrimSpace(string(recordedEnv)), "\n")
+			for _, stripped := range []string{"GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH", "ANTIGRAVITY_CONVERSATION_ID"} {
+				if _, ok := provider.LookupEnvSlice(envLines, stripped); ok {
+					t.Errorf("%s leaked to child env in %s mode", stripped, auth)
+				}
+			}
+			if auth == provider.AuthAPIKey {
+				if val, ok := provider.LookupEnvSlice(envLines, "GEMINI_API_KEY"); !ok || val != "AIzaAgyTestKey" {
+					t.Errorf("GEMINI_API_KEY = (%q, %v), want AIzaAgyTestKey", val, ok)
+				}
+			} else {
+				if _, ok := provider.LookupEnvSlice(envLines, "GEMINI_API_KEY"); ok {
+					t.Errorf("GEMINI_API_KEY leaked in subscription mode")
+				}
+			}
+
+			// 2. Verify saved session uses terminal conversation_id
+			st, err := openStore()
+			if err != nil {
+				t.Fatalf("openStore: %v", err)
+			}
+			list, err := st.List(context.Background())
+			_ = st.Close()
+			if err != nil || len(list) != 1 {
+				t.Fatalf("expected 1 saved session, got %d (err=%v)", len(list), err)
+			}
+			if list[0].Provider != "agy" || list[0].ProviderSessionID != "terminal-agy-conv-001" {
+				t.Fatalf("saved session = %+v, want terminal-agy-conv-001", list[0])
+			}
+
+			// 3. resume saved session with --perm edit
+			stdout.Reset()
+			stderr.Reset()
+			resumeCmd := NewRootCmd(deps)
+			resumeCmd.SetArgs([]string{"resume", list[0].ID, "--perm", "edit", "続きをお願い"})
+			if err := resumeCmd.Execute(); err != nil {
+				t.Fatalf("resume agy (%s) error: %v (stderr=%s)", auth, err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "resumed:terminal-agy-conv-001") {
+				t.Errorf("resume stdout missing resumed text:\n%s", stdout.String())
+			}
+			recordedResumeArgs, _ := os.ReadFile(argsFile)
+			resumeArgsStr := string(recordedResumeArgs)
+			if !strings.Contains(resumeArgsStr, "--conversation\nterminal-agy-conv-001\n") || !strings.Contains(resumeArgsStr, "--mode\naccept-edits\n") {
+				t.Errorf("unexpected resume args:\n%s", resumeArgsStr)
+			}
+		})
+	}
+}
+
+func TestAgyToolFixtureDisplayAndTerminalFailures(t *testing.T) {
+	t.Run("tool_use fixture displays tool summary and single final response", func(t *testing.T) {
+		fixture := filepath.Join(testRepoRoot(t), "testdata", "agy", "tool_use.ndjson")
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.Environ = func() []string {
+			return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_FIXTURE", fixture)
+		}
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"run", "agy", "--no-store", "read hello.txt"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("run agy fixture error: %v (stderr=%s)", err, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "[agy] tool: read_file (/workspace/example/hello.txt)") {
+			t.Errorf("missing tool summary:\n%s", out)
+		}
+		if strings.Count(out, "subcli agy fixture sample") != 1 {
+			t.Errorf("expected final response exactly once:\n%s", out)
+		}
+	})
+
+	t.Run("missing or malformed terminal result exits 1 without saving session", func(t *testing.T) {
+		for _, mode := range []string{"missing_result", "empty_stdout", "malformed_result", "result_error"} {
+			t.Run(mode, func(t *testing.T) {
+				deps := testDeps(t)
+				deps.Environ = func() []string {
+					env := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", mode)
+					return provider.SetEnv(env, "FAKE_CLI_AGY_EXIT_CODE", "0")
+				}
+				cmd := NewRootCmd(deps)
+				cmd.SetArgs([]string{"run", "agy", "hello"})
+				err := cmd.Execute()
+				var exitErr *ExitError
+				if !errors.As(err, &exitErr) || exitErr.Code != 1 {
+					t.Fatalf("mode=%s err = %v, want ExitError code 1", mode, err)
+				}
+				st, err := deps.OpenStore()
+				if err != nil {
+					t.Fatal(err)
+				}
+				recs, err := st.List(context.Background())
+				_ = st.Close()
+				if err != nil || len(recs) != 0 {
+					t.Fatalf("failed agy run (%s) saved %d sessions (err=%v)", mode, len(recs), err)
+				}
+			})
+		}
+	})
+
+	t.Run("non-zero child exit code propagates without saving session", func(t *testing.T) {
+		deps := testDeps(t)
+		deps.Environ = func() []string {
+			env := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "missing_result")
+			return provider.SetEnv(env, "FAKE_CLI_AGY_EXIT_CODE", "4")
+		}
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"run", "agy", "hello"})
+		err := cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != 4 {
+			t.Fatalf("err = %v, want ExitError code 4", err)
+		}
+		st, _ := deps.OpenStore()
+		recs, _ := st.List(context.Background())
+		_ = st.Close()
+		if len(recs) != 0 {
+			t.Fatalf("non-zero exit run saved %d sessions", len(recs))
+		}
+	})
+
+	t.Run("resume fails on conversation ID mismatch and preserves stored ID", func(t *testing.T) {
+		deps := testDeps(t)
+		st, err := deps.OpenStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := st.Create(context.Background(), session.Record{
+			Provider:          "agy",
+			ProviderSessionID: "conv-original-123",
+			Cwd:               t.TempDir(),
+			CreatedAt:         deps.Now(),
+			LastRunAt:         deps.Now(),
+		})
+		_ = st.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		deps.Environ = func() []string {
+			return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "mismatched_conv")
+		}
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"resume", rec.ID, "continue"})
+		err = cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != 1 {
+			t.Fatalf("resume mismatch err = %v, want ExitError code 1", err)
+		}
+
+		st, _ = deps.OpenStore()
+		got, err := st.Get(context.Background(), rec.ID)
+		_ = st.Close()
+		if err != nil || got.ProviderSessionID != "conv-original-123" {
+			t.Fatalf("stored session = (%+v, %v), want preserved ProviderSessionID", got, err)
+		}
+	})
+}
+
+func TestAgySoftDenyWarnings_RunAndResume(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string
+		json bool
+	}{
+		{name: "run tty soft_deny", mode: "soft_deny", json: false},
+		{name: "run json soft_deny_overflow", mode: "soft_deny_overflow", json: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.Environ = func() []string {
+				return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", tc.mode)
+			}
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
+
+			args := []string{"run", "agy", "--no-store"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			args = append(args, "hello")
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("expected exit 0 on soft-deny, got %v (stderr=%s)", err, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "soft-deny") {
+				t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+			}
+			if tc.json {
+				for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+					var ev event.Event
+					if err := json.Unmarshal([]byte(line), &ev); err != nil {
+						t.Fatalf("line %d invalid JSONL: %v (%s)", i, err, line)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("resume soft_deny_overflow warns on stderr with exit 0", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		st, err := deps.OpenStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := st.Create(context.Background(), session.Record{
+			Provider:          "agy",
+			ProviderSessionID: "fake-agy-overflow-001",
+			Cwd:               t.TempDir(),
+			CreatedAt:         deps.Now(),
+			LastRunAt:         deps.Now(),
+		})
+		_ = st.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps.Environ = func() []string {
+			return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "soft_deny_overflow")
+		}
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"resume", rec.ID, "continue"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("resume soft_deny_overflow err = %v, want nil (stderr=%s)", err, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "soft-deny") {
+			t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+		}
+	})
 }

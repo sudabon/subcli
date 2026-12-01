@@ -37,6 +37,7 @@ type RunRequest struct {
 	Model             string
 	Cwd               string
 	Perm              Perm
+	Auth              AuthMode
 	ProviderSessionID string
 }
 
@@ -60,6 +61,25 @@ type Provider interface {
 // CLI exposes a dedicated authentication status subcommand.
 type StatusChecker interface {
 	StatusArgv() []string
+}
+
+// HeadlessVersionChecker is an optional interface implemented by providers that
+// require a minimum official CLI version before starting headless execution.
+type HeadlessVersionChecker interface {
+	MinHeadlessVersion() string
+	CheckHeadlessVersion(versionOutput string) error
+}
+
+// TerminalResultValidator is an optional interface implemented by providers whose
+// headless stream must end with a verified terminal result event (and session ID).
+type TerminalResultValidator interface {
+	RequireTerminalResult() bool
+}
+
+// SoftDenyDetector is an optional interface implemented by providers that emit
+// soft-deny notices to stderr while exiting with status 0.
+type SoftDenyDetector interface {
+	IsSoftDenyNotice(stderrLine string) bool
 }
 
 // MemoryContext carries repository-local shared memory paths and bounded inline
@@ -231,6 +251,27 @@ func FilterEnv(base []string, removeKeys ...string) []string {
 			}
 		}
 		out = append(out, entry)
+	}
+	return out
+}
+
+// FilterEnvPrefix removes all entries whose key starts with any prefix in prefixes.
+func FilterEnvPrefix(base []string, prefixes ...string) []string {
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		drop := false
+		if ok {
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(k, prefix) {
+					drop = true
+					break
+				}
+			}
+		}
+		if !drop {
+			out = append(out, entry)
+		}
 	}
 	return out
 }

@@ -36,12 +36,14 @@ type Options struct {
 
 // Result summarizes the outcome of a completed headless execution.
 type Result struct {
-	Started         bool
-	ExitCode        int
-	Stderr          string
-	StderrTruncated bool
-	TimedOut        bool
-	Canceled        bool
+	Started           bool
+	ExitCode          int
+	Stderr            string
+	StderrTruncated   bool
+	SoftDenyCount     int
+	TerminalSessionID string
+	TimedOut          bool
+	Canceled          bool
 }
 
 // Run executes the provider CLI headlessly, streaming stdout line-by-line via
@@ -60,7 +62,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}, err
 	}
 
-	argv, err := opts.Provider.HeadlessArgv(opts.Request)
+	req := opts.Request
+	req.Auth = opts.Auth
+	argv, err := opts.Provider.HeadlessArgv(req)
 	if err != nil {
 		return Result{ExitCode: 1}, err
 	}
@@ -88,6 +92,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		stderrCap = DefaultStderrCap
 	}
 	stderrBuf := NewRingBuffer(stderrCap)
+	var softDenyMatcher func(string) bool
+	if detector, ok := opts.Provider.(provider.SoftDenyDetector); ok {
+		softDenyMatcher = detector.IsSoftDenyNotice
+	}
+	stderrMon := newStderrMonitor(stderrBuf, softDenyMatcher)
 
 	// exec.CommandContext is anchored on an internal context so our watcher controls
 	// graceful SIGINT -> SIGTERM -> SIGKILL escalation across the child process group.
@@ -112,7 +121,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{ExitCode: 1}, fmt.Errorf("stdout パイプの作成に失敗しました: %w", err)
 	}
 	defer stdoutPipe.Close()
-	cmd.Stderr = stderrBuf
+	cmd.Stderr = stderrMon
 
 	group, err := startProcessGroup(cmd)
 	if err != nil {
@@ -133,6 +142,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	var streamErr error
 	terminalFailure := false
+	completedSeen := false
+	terminalSessionID := ""
 	reader := bufio.NewReader(stdoutPipe)
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -156,6 +167,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				}
 				for _, ev := range events {
 					terminalFailure = terminalFailure || ev.TerminalError
+					if ev.Kind == event.Completed {
+						completedSeen = true
+						terminalSessionID = strings.TrimSpace(ev.SessionID)
+					}
 					if opts.OnEvent != nil {
 						opts.OnEvent(ev)
 					}
@@ -174,15 +189,18 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	waitErr := cmd.Wait()
 	close(procDone)
 	<-watcherDone
+	stderrMon.Finish()
 
 	ctxErr := ctx.Err()
 	res := Result{
-		Started:         true,
-		ExitCode:        ExitCodeFromError(waitErr),
-		Stderr:          stderrBuf.String(),
-		StderrTruncated: stderrBuf.Truncated(),
-		TimedOut:        errors.Is(ctxErr, context.DeadlineExceeded),
-		Canceled:        errors.Is(ctxErr, context.Canceled),
+		Started:           true,
+		ExitCode:          ExitCodeFromError(waitErr),
+		Stderr:            stderrBuf.String(),
+		StderrTruncated:   stderrBuf.Truncated(),
+		SoftDenyCount:     stderrMon.SoftDenyCount(),
+		TerminalSessionID: terminalSessionID,
+		TimedOut:          errors.Is(ctxErr, context.DeadlineExceeded),
+		Canceled:          errors.Is(ctxErr, context.Canceled),
 	}
 
 	if ctxErr != nil && res.ExitCode == 0 {
@@ -190,6 +208,21 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			res.ExitCode = 124
 		} else {
 			res.ExitCode = 130
+		}
+	}
+
+	if validator, ok := opts.Provider.(provider.TerminalResultValidator); ok && validator.RequireTerminalResult() {
+		if waitErr == nil && ctxErr == nil && res.ExitCode == 0 && !terminalFailure && streamErr == nil {
+			switch {
+			case !completedSeen:
+				streamErr = fmt.Errorf("%s の終端 result イベントを受信できませんでした", opts.Provider.ID())
+			case terminalSessionID == "":
+				streamErr = fmt.Errorf("%s の終端 result イベントに会話 ID が含まれていませんでした", opts.Provider.ID())
+			default:
+				if reqSess := strings.TrimSpace(opts.Request.ProviderSessionID); reqSess != "" && terminalSessionID != reqSess {
+					streamErr = fmt.Errorf("%s の継続応答の会話 ID が要求と一致しません（要求: %s, 応答: %s）", opts.Provider.ID(), reqSess, terminalSessionID)
+				}
+			}
 		}
 	}
 

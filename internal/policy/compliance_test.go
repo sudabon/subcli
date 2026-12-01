@@ -145,14 +145,41 @@ func TestNoDangerousFlags(t *testing.T) {
 			}
 		}
 		for _, perm := range []provider.Perm{provider.PermReadOnly, provider.PermEdit} {
-			argv, _ := p.HeadlessArgv(provider.RunRequest{
-				Prompt: "hello",
-				Model:  "test",
-				Cwd:    ".",
-				Perm:   perm,
-			})
-			if flag, bad := provider.ContainsDangerousFlag(argv); bad {
-				t.Errorf("%s.HeadlessArgv(%s) contains dangerous flag %q", p.ID(), perm, flag)
+			for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+				for _, sessID := range []string{"", "conv-resume-123"} {
+					argv, err := p.HeadlessArgv(provider.RunRequest{
+						Prompt:            "hello",
+						Model:             "test",
+						Cwd:               ".",
+						Perm:              perm,
+						Auth:              auth,
+						ProviderSessionID: sessID,
+					})
+					if err != nil {
+						t.Errorf("%s.HeadlessArgv(auth=%s, perm=%s, sess=%q) failed: %v", p.ID(), auth, perm, sessID, err)
+						continue
+					}
+					if flag, bad := provider.ContainsDangerousFlag(argv); bad {
+						t.Errorf("%s.HeadlessArgv(auth=%s, perm=%s, sess=%q) contains dangerous flag %q", p.ID(), auth, perm, sessID, flag)
+					}
+					if p.ID() == "agy" {
+						hasMode := false
+						for i, arg := range argv {
+							if arg == "--mode" && i+1 < len(argv) {
+								hasMode = true
+								if argv[i+1] == "auto" {
+									t.Errorf("agy.HeadlessArgv(auth=%s, perm=%s, sess=%q) must never emit --mode auto: %v", auth, perm, sessID, argv)
+								}
+							}
+							if arg == "--mode=auto" {
+								t.Errorf("agy.HeadlessArgv(auth=%s, perm=%s, sess=%q) must never emit --mode=auto: %v", auth, perm, sessID, argv)
+							}
+						}
+						if !hasMode {
+							t.Errorf("agy.HeadlessArgv(auth=%s, perm=%s, sess=%q) must explicitly specify --mode: %v", auth, perm, sessID, argv)
+						}
+					}
+				}
 			}
 		}
 	}

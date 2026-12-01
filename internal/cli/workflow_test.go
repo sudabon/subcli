@@ -105,41 +105,181 @@ func TestCompareCmd_ClaudeAndCodex_TTYAndJSONL(t *testing.T) {
 	})
 }
 
-func TestCompareCmd_AgySubscriptionDeniedBeforeLaunchingAnyProcess(t *testing.T) {
-	invLog := filepath.Join(t.TempDir(), "invocations.log")
-	baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
-	lookedUp := false
+func TestCompareCmd_AgyThreeProviders_SubscriptionAndAPIKey(t *testing.T) {
+	for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+		t.Run(string(auth), func(t *testing.T) {
+			argsFile := filepath.Join(t.TempDir(), "agy.args")
+			envFile := filepath.Join(t.TempDir(), "agy.env")
+			baseEnv := fakeCLIEnv()
+			baseEnv = provider.SetEnv(baseEnv, "CUSTOM_GEMINI_KEY", "AIzaCompareKey")
+			baseEnv = provider.SetEnv(baseEnv, "GOOGLE_GEMINI_BASE_URL", "http://127.0.0.1:9999")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_RECORD_ARGS", argsFile)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_RECORD_ENV", envFile)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_TEXT", "agy final compare text")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_INTERMEDIATE_DELTA", "agy-draft-ignored")
 
-	var stdout, stderr bytes.Buffer
-	deps := testDeps(t)
-	deps.LookPath = func(file string) (string, error) {
-		lookedUp = true
-		return fakeBinLookPath(t)(file)
-	}
-	deps.Environ = func() []string { return baseEnv }
-	deps.Getwd = func() (string, error) { return t.TempDir(), nil }
-	deps.Stdout = &stdout
-	deps.Stderr = &stderr
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.LoadConfig = func() (config.Config, error) {
+				cfg := config.Default()
+				cfg.Providers.Agy.Auth = auth
+				cfg.Providers.Agy.APIKeyEnv = "CUSTOM_GEMINI_KEY"
+				return cfg, nil
+			}
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			deps.TermWidth = func() int { return 140 }
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
 
-	cmd := NewRootCmd(deps)
-	cmd.SetArgs([]string{"compare", "--providers", "claude,agy", "比較して"})
-	err := cmd.Execute()
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"compare", "--providers", "claude,codex,agy", "要約して"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("compare 3 providers (%s) error: %v (stderr=%s)", auth, err, stderr.String())
+			}
+			out := stdout.String()
+			for _, want := range []string{"[claude]", "[codex]", "[agy]", "agy final compare text"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("compare output missing %q:\n%s", want, out)
+				}
+			}
+			if strings.Contains(out, "agy-draft-ignored") {
+				t.Errorf("compare output must use final response, not intermediate delta:\n%s", out)
+			}
 
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-		t.Fatalf("expected non-zero ExitError when agy(subscription) is included, got %v", err)
+			argsBytes, _ := os.ReadFile(argsFile)
+			envBytes, _ := os.ReadFile(envFile)
+			if auth == provider.AuthAPIKey {
+				if !strings.Contains(string(argsBytes), `"modelProvider":"gemini"`) || !strings.Contains(string(envBytes), "GEMINI_API_KEY=AIzaCompareKey") {
+					t.Errorf("api_key compare mismatch:\nargs=%s\nenv=%s", argsBytes, envBytes)
+				}
+			} else {
+				if !strings.Contains(string(argsBytes), `"modelProvider":""`) || strings.Contains(string(envBytes), "GEMINI_API_KEY=") {
+					t.Errorf("subscription compare mismatch:\nargs=%s\nenv=%s", argsBytes, envBytes)
+				}
+			}
+			if strings.Contains(string(envBytes), "GOOGLE_GEMINI_BASE_URL=") {
+				t.Errorf("GOOGLE_GEMINI_BASE_URL leaked in compare")
+			}
+		})
 	}
-	if lookedUp {
-		t.Fatalf("LookPath must not be called when policy rejects a compare participant")
-	}
-	if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
-		data, _ := os.ReadFile(invLog)
-		t.Fatalf("no process (including claude) may start when agy(subscription) is rejected, got:\n%s", string(data))
-	}
-	errOut := stderr.String()
-	if !strings.Contains(errOut, "agy") || !strings.Contains(errOut, "https://") {
-		t.Errorf("expected denial reason and official URL on stderr, got:\n%s", errOut)
-	}
+}
+
+func TestCompareCmd_AgyPreflightRejectsBeforeLaunchingAnyProcess(t *testing.T) {
+	t.Run("missing api_key for agy rejects before launching claude", func(t *testing.T) {
+		invLog := filepath.Join(t.TempDir(), "invocations.log")
+		baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Agy.Auth = provider.AuthAPIKey
+			cfg.Providers.Agy.APIKeyEnv = "MISSING_GEMINI_KEY"
+			return cfg, nil
+		}
+		deps.Environ = func() []string { return baseEnv }
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"compare", "--providers", "claude,agy", "比較して"})
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "MISSING_GEMINI_KEY") {
+			t.Fatalf("expected missing API key error, got %v (stderr=%s)", err, stderr.String())
+		}
+		if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+			data, _ := os.ReadFile(invLog)
+			t.Fatalf("no process may launch when agy API key is missing, got:\n%s", string(data))
+		}
+	})
+
+	t.Run("unsupported agy version rejects before launching claude or agy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			env  []string
+		}{
+			{name: "old version 1.5.19", env: []string{"FAKE_CLI_AGY_VERSION=1.5.19"}},
+			{name: "unparseable version", env: []string{"FAKE_CLI_AGY_VERSION=dev"}},
+			{name: "version exit failure", env: []string{"FAKE_CLI_AGY_VERSION_EXIT_CODE=1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				invLog := filepath.Join(t.TempDir(), "invocations.log")
+				baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+				for _, kv := range tc.env {
+					k, v, _ := strings.Cut(kv, "=")
+					baseEnv = provider.SetEnv(baseEnv, k, v)
+				}
+				var stdout, stderr bytes.Buffer
+				deps := testDeps(t)
+				deps.Environ = func() []string { return baseEnv }
+				deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+				deps.Stdout = &stdout
+				deps.Stderr = &stderr
+
+				cmd := NewRootCmd(deps)
+				cmd.SetArgs([]string{"compare", "--providers", "claude,agy", "比較して"})
+				err := cmd.Execute()
+				if err == nil || !strings.Contains(err.Error(), "1.5.20") {
+					t.Fatalf("expected version error mentioning 1.5.20, got %v", err)
+				}
+				if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+					data, _ := os.ReadFile(invLog)
+					t.Fatalf("no process may launch when agy version fails, got:\n%s", string(data))
+				}
+			})
+		}
+	})
+}
+
+func TestCompareCmd_AgySoftDenyAndTerminalFailure(t *testing.T) {
+	t.Run("soft_deny_overflow warns on stderr without affecting json stdout or exit code", func(t *testing.T) {
+		baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "soft_deny_overflow")
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.Environ = func() []string { return baseEnv }
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"compare", "--providers", "claude,agy", "--json", "比較"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("compare soft-deny err = %v, want nil (stderr=%s)", err, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "soft-deny") {
+			t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+		}
+		for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+			var ev render.CompareJSONLEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				t.Fatalf("line %d invalid JSONL: %v (%s)", i, err, line)
+			}
+		}
+	})
+
+	t.Run("missing terminal result exits 1 while preserving peer output", func(t *testing.T) {
+		baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "missing_result")
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.Environ = func() []string { return baseEnv }
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+		deps.TermWidth = func() int { return 120 }
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"compare", "--providers", "claude,agy", "比較"})
+		err := cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != 1 {
+			t.Fatalf("expected ExitError code 1, got %v", err)
+		}
+		if !strings.Contains(stdout.String(), "hello from fake claude") {
+			t.Errorf("expected claude output to still be displayed:\n%s", stdout.String())
+		}
+	})
 }
 
 func TestCompareCmd_EnforcesConfigMaxConcurrencyAndPartialFailureExitCode(t *testing.T) {
@@ -179,6 +319,46 @@ func TestCompareCmd_EnforcesConfigMaxConcurrencyAndPartialFailureExitCode(t *tes
 			}
 			if n > 1 {
 				t.Fatalf("claude concurrency reached %d, exceeded config max_concurrency=1", n)
+			}
+		}
+	})
+
+	t.Run("respects max_concurrency for agy from config", func(t *testing.T) {
+		concDir := t.TempDir()
+		baseEnv := fakeCLIEnv()
+		baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_MODE", "concurrency")
+		baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_CONCURRENCY_DIR", concDir)
+		baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_SLEEP_SEC", "0.15")
+
+		cfg := config.Default()
+		cfg.Providers.Agy.MaxConcurrency = 1
+
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.LoadConfig = func() (config.Config, error) { return cfg, nil }
+		deps.Environ = func() []string { return baseEnv }
+		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+		deps.TermWidth = func() int { return 120 }
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"compare", "--providers", "agy,agy,agy", "並列チェック"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("compare agy concurrency error: %v (stderr=%s)", err, stderr.String())
+		}
+
+		data, err := os.ReadFile(filepath.Join(concDir, "counts.agy"))
+		if err != nil {
+			t.Fatalf("read counts.agy: %v", err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			n, convErr := strconv.Atoi(strings.TrimSpace(line))
+			if convErr != nil {
+				t.Fatalf("parse count %q: %v", line, convErr)
+			}
+			if n > 1 {
+				t.Fatalf("agy concurrency reached %d, exceeded config max_concurrency=1", n)
 			}
 		}
 	})
@@ -299,47 +479,168 @@ func TestChainCmd_TwoAndThreeSteps_AndJSONL(t *testing.T) {
 	})
 }
 
-func TestChainCmd_AgySubscriptionDeniedAndStepLimitsBeforeLaunch(t *testing.T) {
-	t.Run("agy(subscription) in chain denied before launching any process", func(t *testing.T) {
-		invLog := filepath.Join(t.TempDir(), "invocations.log")
-		baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
-		lookedUp := false
+func TestChainCmd_AgyAndStepLimitsBeforeLaunch(t *testing.T) {
+	t.Run("3-step chain claude -> agy -> codex works in subscription and api_key modes", func(t *testing.T) {
+		for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+			t.Run(string(auth), func(t *testing.T) {
+				agyArgs := filepath.Join(t.TempDir(), "agy.args")
+				codexArgs := filepath.Join(t.TempDir(), "codex.args")
+				baseEnv := fakeCLIEnv()
+				baseEnv = provider.SetEnv(baseEnv, "CUSTOM_GEMINI_KEY", "AIzaChainCliKey")
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_CLAUDE_TEXT", "/slash-plan-from-claude")
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_TEXT", "agy-final-review")
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_INTERMEDIATE_DELTA", "agy-draft-must-not-propagate")
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_CODEX_TEXT", "codex-final-summary")
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_RECORD_ARGS", agyArgs)
+				baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_CODEX_RECORD_ARGS", codexArgs)
 
-		var stdout, stderr bytes.Buffer
-		deps := testDeps(t)
-		deps.LookPath = func(file string) (string, error) {
-			lookedUp = true
-			return fakeBinLookPath(t)(file)
+				var stdout, stderr bytes.Buffer
+				deps := testDeps(t)
+				deps.LoadConfig = func() (config.Config, error) {
+					cfg := config.Default()
+					cfg.Providers.Agy.Auth = auth
+					cfg.Providers.Agy.APIKeyEnv = "CUSTOM_GEMINI_KEY"
+					return cfg, nil
+				}
+				deps.Environ = func() []string { return baseEnv }
+				deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+				deps.Stdout = &stdout
+				deps.Stderr = &stderr
+
+				cmd := NewRootCmd(deps)
+				cmd.SetArgs([]string{
+					"chain",
+					"--steps", "claude,agy,codex",
+					"--prompt", "案を出して",
+					"--then", "{{.Prev}}",
+					"--then", "最終確認: {{.Prev}}",
+				})
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("chain (%s) error: %v (stderr=%s)", auth, err, stderr.String())
+				}
+
+				agyArgsText, _ := os.ReadFile(agyArgs)
+				if !strings.Contains(string(agyArgsText), "--disable-slash-commands\n") || !strings.Contains(string(agyArgsText), "--print=/slash-plan-from-claude\n") {
+					t.Errorf("agy did not receive slash prompt safely:\n%s", string(agyArgsText))
+				}
+				codexArgsText, _ := os.ReadFile(codexArgs)
+				if !strings.Contains(string(codexArgsText), "最終確認: agy-final-review") {
+					t.Errorf("codex did not receive agy final response:\n%s", string(codexArgsText))
+				}
+				if strings.Contains(string(codexArgsText), "agy-draft-must-not-propagate") {
+					t.Errorf("codex received intermediate delta instead of final response:\n%s", string(codexArgsText))
+				}
+			})
 		}
-		deps.Environ = func() []string { return baseEnv }
-		deps.Getwd = func() (string, error) { return t.TempDir(), nil }
-		deps.Stdout = &stdout
-		deps.Stderr = &stderr
+	})
 
-		cmd := NewRootCmd(deps)
-		cmd.SetArgs([]string{
-			"chain",
-			"--steps", "claude,agy",
-			"--prompt", "案を出して",
-			"--then", "確認: {{.Prev}}",
+	t.Run("missing api_key or unsupported version for agy rejects before launching claude", func(t *testing.T) {
+		t.Run("missing api_key", func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			deps := testDeps(t)
+			deps.LoadConfig = func() (config.Config, error) {
+				cfg := config.Default()
+				cfg.Providers.Agy.Auth = provider.AuthAPIKey
+				cfg.Providers.Agy.APIKeyEnv = "MISSING_CHAIN_KEY"
+				return cfg, nil
+			}
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"chain", "--steps", "claude,agy", "--prompt", "案", "--then", "{{.Prev}}"})
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "MISSING_CHAIN_KEY") {
+				t.Fatalf("expected missing API key error, got %v", err)
+			}
+			if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+				t.Fatalf("step 1 (claude) must not launch when step 2 (agy) API key is missing")
+			}
 		})
-		err := cmd.Execute()
 
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-			t.Fatalf("expected non-zero ExitError for agy(subscription) in chain, got %v", err)
-		}
-		if lookedUp {
-			t.Fatalf("LookPath must not be called when policy denies chain")
-		}
-		if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+		t.Run("old agy version 1.5.19", func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_VERSION", "1.5.19")
+			deps := testDeps(t)
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"chain", "--steps", "claude,agy", "--prompt", "案", "--then", "{{.Prev}}"})
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "1.5.20") {
+				t.Fatalf("expected version error mentioning 1.5.20, got %v", err)
+			}
+			if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+				t.Fatalf("step 1 (claude) must not launch when agy version is unsupported")
+			}
+		})
+	})
+
+	t.Run("agy terminal failure stops chain and soft_deny_overflow warns on stderr with exit 0", func(t *testing.T) {
+		t.Run("missing terminal result stops before step 2 with exit 1", func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_MODE", "missing_result")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_EXIT_CODE", "0")
+			deps := testDeps(t)
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"chain", "--steps", "agy,codex", "--prompt", "案", "--then", "{{.Prev}}"})
+			err := cmd.Execute()
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != 1 {
+				t.Fatalf("expected ExitError code 1, got %v", err)
+			}
 			data, _ := os.ReadFile(invLog)
-			t.Fatalf("no process (including claude) may start when agy(subscription) is rejected, got:\n%s", string(data))
-		}
-		errOut := stderr.String()
-		if !strings.Contains(errOut, "agy") || !strings.Contains(errOut, "https://") {
-			t.Errorf("expected denial reason and official URL on stderr, got:\n%s", errOut)
-		}
+			if strings.Contains(string(data), "codex:") {
+				t.Fatalf("step 2 (codex) must not start after agy terminal failure:\n%s", string(data))
+			}
+		})
+
+		t.Run("non-zero agy exit code propagates and stops before step 2", func(t *testing.T) {
+			invLog := filepath.Join(t.TempDir(), "invocations.log")
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_INVOCATION_LOG", invLog)
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_MODE", "exit")
+			baseEnv = provider.SetEnv(baseEnv, "FAKE_CLI_AGY_EXIT_CODE", "6")
+			deps := testDeps(t)
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"chain", "--steps", "agy,codex", "--prompt", "案", "--then", "{{.Prev}}"})
+			err := cmd.Execute()
+			var exitErr *ExitError
+			if !errors.As(err, &exitErr) || exitErr.Code != 6 {
+				t.Fatalf("expected ExitError code 6, got %v", err)
+			}
+			data, _ := os.ReadFile(invLog)
+			if strings.Contains(string(data), "codex:") {
+				t.Fatalf("step 2 (codex) must not start after agy exit 6:\n%s", string(data))
+			}
+		})
+
+		t.Run("soft_deny_overflow emits warning to stderr with --json intact", func(t *testing.T) {
+			baseEnv := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_MODE", "soft_deny_overflow")
+			var stdout, stderr bytes.Buffer
+			deps := testDeps(t)
+			deps.Environ = func() []string { return baseEnv }
+			deps.Getwd = func() (string, error) { return t.TempDir(), nil }
+			deps.Stdout = &stdout
+			deps.Stderr = &stderr
+			cmd := NewRootCmd(deps)
+			cmd.SetArgs([]string{"chain", "--steps", "agy,codex", "--prompt", "案", "--then", "{{.Prev}}", "--json"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("chain soft_deny_overflow err = %v, want nil (stderr=%s)", err, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "soft-deny") {
+				t.Errorf("expected soft-deny warning on stderr, got:\n%s", stderr.String())
+			}
+			for i, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+				var ce render.ChainJSONLEvent
+				if err := json.Unmarshal([]byte(line), &ce); err != nil {
+					t.Fatalf("line %d invalid JSONL: %v (%s)", i, err, line)
+				}
+			}
+		})
 	})
 
 	t.Run("rejects 1 step and 4 steps without launching any process", func(t *testing.T) {

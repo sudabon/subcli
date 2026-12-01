@@ -1,7 +1,6 @@
 package provider_test
 
 import (
-	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/sudabon/subcli/internal/provider/codex"
 )
 
-func TestProviders_ArgvAndHeadlessStub(t *testing.T) {
+func TestProviders_ArgvAndHeadless(t *testing.T) {
 	c := claude.New("MY_ANTHROPIC_KEY")
 	x := codex.New("MY_OPENAI_KEY")
 	a := agy.New("MY_GEMINI_KEY")
@@ -44,13 +43,15 @@ func TestProviders_ArgvAndHeadlessStub(t *testing.T) {
 			t.Errorf("%s.InteractiveArgv() = %v, want %v", p.ID(), got, extra)
 		}
 	}
-	for _, p := range []provider.Provider{c, x} {
-		if argv, err := p.HeadlessArgv(provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly}); err != nil || len(argv) == 0 {
-			t.Errorf("%s.HeadlessArgv() = (%v, %v), want non-empty argv and nil error", p.ID(), argv, err)
+	for _, p := range []provider.Provider{c, x, a} {
+		for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+			if argv, err := p.HeadlessArgv(provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly, Auth: auth}); err != nil || len(argv) == 0 {
+				t.Errorf("%s.HeadlessArgv(auth=%s) = (%v, %v), want non-empty argv and nil error", p.ID(), auth, argv, err)
+			}
 		}
 	}
-	if _, err := a.HeadlessArgv(provider.RunRequest{Prompt: "hi"}); !errors.Is(err, provider.ErrUnsupported) {
-		t.Errorf("agy.HeadlessArgv() err = %v, want ErrUnsupported", err)
+	if _, err := a.HeadlessArgv(provider.RunRequest{Prompt: "hi"}); err == nil {
+		t.Errorf("agy.HeadlessArgv() with empty Auth should fail")
 	}
 }
 
@@ -65,6 +66,11 @@ func TestProviders_ChildEnv(t *testing.T) {
 		"MY_OPENAI_KEY=sk-openai-custom",
 		"GEMINI_API_KEY=AIzaExisting",
 		"GOOGLE_API_KEY=AIzaGoogleExisting",
+		"GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9999",
+		"AGY_ADC_AUTH=true",
+		"AGY_ACCOUNT=alt@example.com",
+		"AGY_BUSINESS_PAYGO_TIER=1",
+		"ANTIGRAVITY_CONVERSATION_ID=parent-conv",
 		"MY_GEMINI_KEY=AIzaCustom",
 	}
 
@@ -108,20 +114,39 @@ func TestProviders_ChildEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("agy subscription strips GEMINI_API_KEY and GOOGLE_API_KEY", func(t *testing.T) {
+	t.Run("agy subscription strips API keys and routing override env vars", func(t *testing.T) {
 		env := agy.New("MY_GEMINI_KEY").ChildEnv(base, provider.AuthSubscription)
-		if _, ok := provider.LookupEnvSlice(env, "GEMINI_API_KEY"); ok {
-			t.Errorf("GEMINI_API_KEY should be removed in subscription mode")
-		}
-		if _, ok := provider.LookupEnvSlice(env, "GOOGLE_API_KEY"); ok {
-			t.Errorf("GOOGLE_API_KEY should be removed in subscription mode")
+		for _, k := range []string{
+			"GEMINI_API_KEY",
+			"GOOGLE_API_KEY",
+			"GOOGLE_GEMINI_BASE_URL",
+			"AGY_ADC_AUTH",
+			"AGY_ACCOUNT",
+			"AGY_BUSINESS_PAYGO_TIER",
+			"ANTIGRAVITY_CONVERSATION_ID",
+		} {
+			if _, ok := provider.LookupEnvSlice(env, k); ok {
+				t.Errorf("%s should be removed in subscription mode", k)
+			}
 		}
 	})
 
-	t.Run("agy api_key maps configured env var to GEMINI_API_KEY", func(t *testing.T) {
+	t.Run("agy api_key maps configured env var to GEMINI_API_KEY and strips overrides", func(t *testing.T) {
 		env := agy.New("MY_GEMINI_KEY").ChildEnv(base, provider.AuthAPIKey)
 		if val, ok := provider.LookupEnvSlice(env, "GEMINI_API_KEY"); !ok || val != "AIzaCustom" {
 			t.Errorf("GEMINI_API_KEY = %q (%v), want AIzaCustom", val, ok)
+		}
+		for _, k := range []string{
+			"GOOGLE_API_KEY",
+			"GOOGLE_GEMINI_BASE_URL",
+			"AGY_ADC_AUTH",
+			"AGY_ACCOUNT",
+			"AGY_BUSINESS_PAYGO_TIER",
+			"ANTIGRAVITY_CONVERSATION_ID",
+		} {
+			if _, ok := provider.LookupEnvSlice(env, k); ok {
+				t.Errorf("%s should be removed in api_key mode", k)
+			}
 		}
 	})
 }
@@ -200,6 +225,9 @@ func TestParseReportsMalformedLines(t *testing.T) {
 		{codex.New(""), "malformed"},
 		{codex.New(""), `{"type":"turn.completed","usage":"wrong type"}`},
 		{codex.New(""), `{"type":"item.completed","item":"wrong type"}`},
+		{agy.New(""), "malformed"},
+		{agy.New(""), `{"event":"result","result":"wrong type"}`},
+		{agy.New(""), `{"event":"step_update","step_update":"wrong type"}`},
 	} {
 		evs, err := tc.p.Parse([]byte(tc.line))
 		if err == nil || len(evs) != 1 || evs[0].Kind != event.Unknown || len(evs[0].Raw) == 0 {
@@ -238,6 +266,7 @@ func TestTerminalProviderErrors(t *testing.T) {
 		{codex.New(""), `{"type":"turn.failed","error":{"message":"failed"}}`, true},
 		{codex.New(""), `{"type":"error","message":"retrying"}`, false},
 		{codex.New(""), `{"type":"item.completed","item":{"type":"error","message":"warning"}}`, false},
+		{agy.New(""), `{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error":"failed"}}`, true},
 	} {
 		events, err := tc.p.Parse([]byte(tc.line))
 		if err != nil || len(events) != 1 || events[0].Kind != event.Error || events[0].TerminalError != tc.fatal {

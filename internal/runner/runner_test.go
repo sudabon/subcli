@@ -14,6 +14,7 @@ import (
 	"github.com/sudabon/subcli/internal/event"
 	"github.com/sudabon/subcli/internal/logging"
 	"github.com/sudabon/subcli/internal/provider"
+	"github.com/sudabon/subcli/internal/provider/agy"
 	"github.com/sudabon/subcli/internal/provider/claude"
 	"github.com/sudabon/subcli/internal/provider/codex"
 	"github.com/sudabon/subcli/internal/runner"
@@ -336,5 +337,237 @@ func TestRunnerCodexDashPromptIsSentOnStdin(t *testing.T) {
 	}
 	if !strings.HasSuffix(string(args), "--\n-\n") {
 		t.Errorf("args = %q, want the prompt after --", args)
+	}
+}
+
+func TestRunner_AgyAuthPropagationAndEnvSanitization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLIs are POSIX shell scripts")
+	}
+	fakeBin := filepath.Join(repoRoot(t), "testdata", "bin", "agy")
+
+	cases := []struct {
+		name              string
+		auth              provider.AuthMode
+		wantModelProvider string
+		wantGeminiKey     string
+	}{
+		{
+			name:              "subscription",
+			auth:              provider.AuthSubscription,
+			wantModelProvider: `"modelProvider":""`,
+			wantGeminiKey:     "",
+		},
+		{
+			name:              "api_key",
+			auth:              provider.AuthAPIKey,
+			wantModelProvider: `"modelProvider":"gemini"`,
+			wantGeminiKey:     "AIzaCustomRunnerKey",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			argsFile := filepath.Join(t.TempDir(), "agy.args")
+			envFile := filepath.Join(t.TempDir(), "agy.env")
+
+			res, err := runner.Run(context.Background(), runner.Options{
+				BinPath:  fakeBin,
+				Provider: agy.New("CUSTOM_GEMINI_KEY"),
+				Request:  provider.RunRequest{Prompt: "hello", Perm: provider.PermReadOnly},
+				Auth:     tc.auth,
+				BaseEnv: fakeEnv(t,
+					"CUSTOM_GEMINI_KEY=AIzaCustomRunnerKey",
+					"GEMINI_API_KEY=AIzaAmbientKey",
+					"GOOGLE_API_KEY=AIzaAmbientGoogleKey",
+					"GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9999",
+					"AGY_ADC_AUTH=true",
+					"AGY_ACCOUNT=other@example.com",
+					"AGY_BUSINESS_PAYGO_TIER=1",
+					"ANTIGRAVITY_AGENT=1",
+					"ANTIGRAVITY_CONVERSATION_ID=parent-conv-999",
+					"ANTIGRAVITY_CSRF_TOKEN=secret-csrf",
+					"FAKE_CLI_RECORD_ARGS="+argsFile,
+					"FAKE_CLI_RECORD_ENV="+envFile,
+				),
+			})
+			if err != nil || res.ExitCode != 0 {
+				t.Fatalf("Run = (%+v, %v), want exit 0", res, err)
+			}
+
+			argsText, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatalf("read args: %v", err)
+			}
+			if !strings.Contains(string(argsText), tc.wantModelProvider) {
+				t.Errorf("recorded args missing %s:\n%s", tc.wantModelProvider, string(argsText))
+			}
+
+			envBytes, err := os.ReadFile(envFile)
+			if err != nil {
+				t.Fatalf("read env: %v", err)
+			}
+			envLines := strings.Split(strings.TrimSpace(string(envBytes)), "\n")
+			for _, stripped := range []string{
+				"GOOGLE_API_KEY",
+				"GOOGLE_GEMINI_BASE_URL",
+				"AGY_ADC_AUTH",
+				"AGY_ACCOUNT",
+				"AGY_BUSINESS_PAYGO_TIER",
+				"ANTIGRAVITY_AGENT",
+				"ANTIGRAVITY_CONVERSATION_ID",
+				"ANTIGRAVITY_CSRF_TOKEN",
+			} {
+				if val, ok := provider.LookupEnvSlice(envLines, stripped); ok {
+					t.Errorf("expected %s to be stripped, got %q", stripped, val)
+				}
+			}
+
+			gotKey, hasKey := provider.LookupEnvSlice(envLines, "GEMINI_API_KEY")
+			if tc.wantGeminiKey == "" {
+				if hasKey {
+					t.Errorf("GEMINI_API_KEY should be stripped in subscription mode, got %q", gotKey)
+				}
+			} else if !hasKey || gotKey != tc.wantGeminiKey {
+				t.Errorf("GEMINI_API_KEY = (%q, %v), want (%q, true)", gotKey, hasKey, tc.wantGeminiKey)
+			}
+		})
+	}
+
+	t.Run("rejects empty auth before launching child", func(t *testing.T) {
+		invLog := filepath.Join(t.TempDir(), "invocations.log")
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  fakeBin,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hello", Perm: provider.PermReadOnly},
+			Auth:     "",
+			BaseEnv:  fakeEnv(t, "FAKE_CLI_INVOCATION_LOG="+invLog),
+		})
+		if err == nil || res.Started {
+			t.Fatalf("Run with empty Auth = (%+v, %v), want pre-launch error", res, err)
+		}
+		if _, statErr := os.Stat(invLog); !os.IsNotExist(statErr) {
+			t.Fatalf("child process must not start when Auth is empty")
+		}
+	})
+}
+
+func TestRunner_AgyTerminalResultAndConversationIDValidation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLIs are POSIX shell scripts")
+	}
+	fakeBin := filepath.Join(repoRoot(t), "testdata", "bin", "agy")
+
+	t.Run("uses terminal result conversation_id over init conversation_id", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  fakeBin,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+			Auth:     provider.AuthSubscription,
+			BaseEnv: fakeEnv(t,
+				"FAKE_CLI_AGY_INIT_CONV_ID=init-conv-ignored",
+				"FAKE_CLI_AGY_CONV_ID=terminal-conv-final",
+			),
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("Run = (%+v, %v), want success", res, err)
+		}
+		if res.TerminalSessionID != "terminal-conv-final" {
+			t.Errorf("TerminalSessionID = %q, want terminal-conv-final", res.TerminalSessionID)
+		}
+	})
+
+	t.Run("resume succeeds when terminal conversation_id matches", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  fakeBin,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "continue", Perm: provider.PermReadOnly, ProviderSessionID: "conv-match-123"},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t),
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("Run = (%+v, %v), want success", res, err)
+		}
+		if res.TerminalSessionID != "conv-match-123" {
+			t.Errorf("TerminalSessionID = %q, want conv-match-123", res.TerminalSessionID)
+		}
+	})
+
+	failModes := []struct {
+		name   string
+		mode   string
+		sessID string
+	}{
+		{name: "missing terminal result with exit 0", mode: "missing_result"},
+		{name: "empty stdout with exit 0", mode: "empty_stdout"},
+		{name: "malformed result JSON with exit 0", mode: "malformed_result"},
+		{name: "result status ERROR with exit 0", mode: "result_error"},
+		{name: "mismatched resume conversation_id with exit 0", mode: "mismatched_conv", sessID: "conv-expected-1"},
+	}
+	for _, tc := range failModes {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := runner.Run(context.Background(), runner.Options{
+				BinPath:  fakeBin,
+				Provider: agy.New(""),
+				Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly, ProviderSessionID: tc.sessID},
+				Auth:     provider.AuthSubscription,
+				BaseEnv:  fakeEnv(t, "FAKE_CLI_AGY_MODE="+tc.mode, "FAKE_CLI_AGY_EXIT_CODE=0"),
+			})
+			if res.ExitCode != 1 {
+				t.Errorf("ExitCode = %d, want 1 (err=%v)", res.ExitCode, err)
+			}
+			if tc.mode != "result_error" && err == nil {
+				t.Errorf("expected non-nil error for mode=%s", tc.mode)
+			}
+		})
+	}
+
+	t.Run("propagates non-zero child exit code", func(t *testing.T) {
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  fakeBin,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t, "FAKE_CLI_AGY_MODE=missing_result", "FAKE_CLI_AGY_EXIT_CODE=4"),
+		})
+		if err != nil {
+			t.Errorf("unexpected stream err when child already exited non-zero: %v", err)
+		}
+		if res.ExitCode != 4 {
+			t.Errorf("ExitCode = %d, want 4", res.ExitCode)
+		}
+	})
+}
+
+func TestRunner_AgySoftDenyDetectionAnd64KBOverflow(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLIs are POSIX shell scripts")
+	}
+	fakeBin := filepath.Join(repoRoot(t), "testdata", "bin", "agy")
+
+	for _, mode := range []string{"soft_deny", "soft_deny_overflow"} {
+		t.Run(mode, func(t *testing.T) {
+			res, err := runner.Run(context.Background(), runner.Options{
+				BinPath:  fakeBin,
+				Provider: agy.New(""),
+				Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+				Auth:     provider.AuthSubscription,
+				BaseEnv:  fakeEnv(t, "FAKE_CLI_AGY_MODE="+mode),
+			})
+			if err != nil || res.ExitCode != 0 {
+				t.Fatalf("Run(%s) = (%+v, %v), want exit 0", mode, res, err)
+			}
+			if res.SoftDenyCount != 1 {
+				t.Errorf("SoftDenyCount = %d, want 1", res.SoftDenyCount)
+			}
+			if mode == "soft_deny_overflow" {
+				if !res.StderrTruncated {
+					t.Errorf("expected StderrTruncated=true for soft_deny_overflow")
+				}
+				if strings.Contains(res.Stderr, "auto-denied") {
+					t.Errorf("expected soft-deny notice to be evicted from trailing 64KB buffer")
+				}
+			}
+		})
 	}
 }

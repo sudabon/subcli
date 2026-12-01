@@ -177,7 +177,13 @@ func summarizeToolInput(raw json.RawMessage) string {
 	}
 	var m map[string]any
 	if err := json.Unmarshal(trimmed, &m); err == nil {
-		for _, key := range []string{"command", "file_path", "path", "pattern", "query", "url"} {
+		for _, key := range []string{
+			"command", "CommandLine",
+			"file_path", "path", "Path", "TargetFile", "AbsolutePath",
+			"pattern", "Pattern",
+			"query", "Query",
+			"url", "Url", "URL",
+		} {
 			if val, ok := m[key]; ok {
 				if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
 					return singleLineTruncate(s, 80)

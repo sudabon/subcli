@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sudabon/subcli/internal/provider"
+	"github.com/sudabon/subcli/internal/provider/agy"
 	"github.com/sudabon/subcli/internal/provider/claude"
 	"github.com/sudabon/subcli/internal/provider/codex"
 	"github.com/sudabon/subcli/internal/runner"
@@ -244,6 +245,71 @@ func TestRunChain_AbortsOnStepFailureOrEmptyOutput(t *testing.T) {
 		data, _ := os.ReadFile(invLog)
 		if strings.Contains(string(data), "codex:") {
 			t.Fatalf("step 2 (codex) must not be launched when step 1 output is empty:\n%s", string(data))
+		}
+	})
+}
+
+func TestRunChain_PropagatesAuthDuringPrevalidationAndExecution(t *testing.T) {
+	root := repoRoot(t)
+	claudeBin := filepath.Join(root, "testdata", "bin", "claude")
+	agyBin := filepath.Join(root, "testdata", "bin", "agy")
+
+	t.Run("rejects empty auth on step 2 before launching step 1", func(t *testing.T) {
+		invLog := filepath.Join(t.TempDir(), "invocations.log")
+		env := fakeEnv(t, "FAKE_CLI_INVOCATION_LOG="+invLog)
+		steps := []runner.ChainStep{
+			{Provider: claude.New(""), BinPath: claudeBin, Request: provider.RunRequest{Perm: provider.PermReadOnly}, Auth: provider.AuthSubscription, BaseEnv: env},
+			{Provider: agy.New(""), BinPath: agyBin, Request: provider.RunRequest{Perm: provider.PermReadOnly}, Auth: "", BaseEnv: env},
+		}
+		if _, err := runner.RunChain(context.Background(), steps, "start", []string{"next: {{.Prev}}"}, runner.ChainOptions{}); err == nil {
+			t.Fatalf("expected pre-validation error when step 2 Auth is empty")
+		}
+		if _, err := os.Stat(invLog); !os.IsNotExist(err) {
+			data, _ := os.ReadFile(invLog)
+			t.Fatalf("step 1 must not launch when step 2 pre-validation fails:\n%s", string(data))
+		}
+	})
+
+	t.Run("passes ChainStep.Auth to agy argv and env in both modes", func(t *testing.T) {
+		for _, auth := range []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey} {
+			argsFile := filepath.Join(t.TempDir(), "agy.args")
+			envFile := filepath.Join(t.TempDir(), "agy.env")
+			env := fakeEnv(t,
+				"MY_GEMINI_KEY=AIzaChainKey",
+				"FAKE_CLI_AGY_RECORD_ARGS="+argsFile,
+				"FAKE_CLI_AGY_RECORD_ENV="+envFile,
+				"FAKE_CLI_AGY_TEXT=agy-final-response",
+				"FAKE_CLI_AGY_INTERMEDIATE_DELTA=agy-draft-ignored",
+				"FAKE_CLI_CLAUDE_TEXT=claude-step1",
+			)
+			steps := []runner.ChainStep{
+				{Provider: claude.New(""), BinPath: claudeBin, Request: provider.RunRequest{Perm: provider.PermReadOnly}, Auth: provider.AuthSubscription, BaseEnv: env},
+				{Provider: agy.New("MY_GEMINI_KEY"), BinPath: agyBin, Request: provider.RunRequest{Perm: provider.PermReadOnly}, Auth: auth, BaseEnv: env},
+			}
+			results, err := runner.RunChain(context.Background(), steps, "start", []string{"review: {{.Prev}}"}, runner.ChainOptions{})
+			if err != nil {
+				t.Fatalf("RunChain(%s) error: %v", auth, err)
+			}
+			if results[1].Text != "agy-final-response" {
+				t.Errorf("step 2 text = %q, want agy-final-response", results[1].Text)
+			}
+			argsBytes, _ := os.ReadFile(argsFile)
+			envBytes, _ := os.ReadFile(envFile)
+			if auth == provider.AuthAPIKey {
+				if !strings.Contains(string(argsBytes), `"modelProvider":"gemini"`) {
+					t.Errorf("api_key args missing modelProvider=gemini:\n%s", string(argsBytes))
+				}
+				if !strings.Contains(string(envBytes), "GEMINI_API_KEY=AIzaChainKey") {
+					t.Errorf("api_key env missing GEMINI_API_KEY:\n%s", string(envBytes))
+				}
+			} else {
+				if !strings.Contains(string(argsBytes), `"modelProvider":""`) {
+					t.Errorf("subscription args missing modelProvider=\"\":\n%s", string(argsBytes))
+				}
+				if strings.Contains(string(envBytes), "GEMINI_API_KEY=") {
+					t.Errorf("subscription env should strip GEMINI_API_KEY:\n%s", string(envBytes))
+				}
+			}
 		}
 	})
 }

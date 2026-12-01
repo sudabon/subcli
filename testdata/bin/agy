@@ -1,19 +1,228 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" = "--version" ]; then
+    if [ -n "${FAKE_CLI_AGY_VERSION_SLEEP_SEC:-}" ]; then
+        sleep "$FAKE_CLI_AGY_VERSION_SLEEP_SEC"
+    fi
+    if [ -n "${FAKE_CLI_AGY_VERSION_EXIT_CODE:-}" ] && [ "${FAKE_CLI_AGY_VERSION_EXIT_CODE}" != "0" ]; then
+        if [ -n "${FAKE_CLI_AGY_VERSION_STDERR:-}" ]; then
+            printf '%s\n' "$FAKE_CLI_AGY_VERSION_STDERR" >&2
+        fi
+        exit "$FAKE_CLI_AGY_VERSION_EXIT_CODE"
+    fi
+    echo "${FAKE_CLI_AGY_VERSION:-${FAKE_CLI_VERSION:-1.5.21-fake}}"
+    exit 0
+fi
+
 if [ -n "${FAKE_CLI_INVOCATION_LOG:-}" ]; then
     printf 'agy:%s\n' "$$" >> "$FAKE_CLI_INVOCATION_LOG"
 fi
 
-if [ "${1:-}" = "--version" ]; then
-    echo "${FAKE_CLI_VERSION:-1.5.14-fake}"
-    exit 0
+record_args="${FAKE_CLI_AGY_RECORD_ARGS:-${FAKE_CLI_RECORD_ARGS:-}}"
+if [ -n "$record_args" ]; then
+    : > "$record_args"
+    for arg in "$@"; do
+        printf '%s\n' "$arg" >> "$record_args"
+    done
 fi
 
-if [ -n "${FAKE_CLI_FIXTURE:-}" ]; then
-    cat "$FAKE_CLI_FIXTURE"
-    exit "${FAKE_CLI_EXIT_CODE:-0}"
+if [ -n "${FAKE_CLI_AGY_APPEND_ARGS:-}" ]; then
+    printf '%s\n' '---CALL---' >> "$FAKE_CLI_AGY_APPEND_ARGS"
+    for arg in "$@"; do
+        printf '%s\n' "$arg" >> "$FAKE_CLI_AGY_APPEND_ARGS"
+    done
 fi
 
-printf '{"type":"result","status":"ok","response":"hello from fake agy"}\n'
-exit "${FAKE_CLI_EXIT_CODE:-0}"
+record_env="${FAKE_CLI_AGY_RECORD_ENV:-${FAKE_CLI_RECORD_ENV:-}}"
+if [ -n "$record_env" ]; then
+    env | sort > "$record_env"
+fi
+
+record_cwd="${FAKE_CLI_AGY_RECORD_CWD:-${FAKE_CLI_RECORD_CWD:-}}"
+if [ -n "$record_cwd" ]; then
+    pwd > "$record_cwd"
+fi
+
+emit_soft_deny() {
+    action="${FAKE_CLI_AGY_SOFT_DENY_ACTION:-command}"
+    printf 'jetski: no output produced — a tool required the "%s" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. %s(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.\n' "$action" "$action" >&2
+}
+
+mode="${FAKE_CLI_AGY_MODE:-${FAKE_CLI_MODE:-}}"
+exit_code="${FAKE_CLI_AGY_EXIT_CODE:-${FAKE_CLI_EXIT_CODE:-0}}"
+fixture="${FAKE_CLI_AGY_FIXTURE:-${FAKE_CLI_FIXTURE:-}}"
+
+if [ -z "$mode" ] && [ -n "$fixture" ]; then
+    mode="fixture"
+fi
+
+if [ "${FAKE_CLI_AGY_SOFT_DENY:-0}" = "1" ]; then
+    emit_soft_deny
+fi
+
+case "$mode" in
+    fixture)
+        if [ -n "${FAKE_CLI_DELAY_SEC:-}" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                printf '%s\n' "$line"
+                sleep "$FAKE_CLI_DELAY_SEC"
+            done < "$fixture"
+        else
+            cat "$fixture"
+        fi
+        exit "$exit_code"
+        ;;
+    longline)
+        target="${FAKE_CLI_LONG_LINE_BYTES:-1048576}"
+        chunk="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        while [ "${#chunk}" -lt "$target" ]; do
+            chunk="${chunk}${chunk}"
+        done
+        blocks=$(( (target + 1023) / 1024 ))
+        payload=$(printf '%s' "$chunk" | dd bs=1024 count="$blocks" 2>/dev/null)
+        printf '{"event":"init","conversation_id":"conv-long-1","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"result","result":{"conversation_id":"conv-long-1","status":"SUCCESS","response":"%s","usage":{"input_tokens":10,"output_tokens":20}}}\n' "$payload"
+        exit "$exit_code"
+        ;;
+    stderr_overflow)
+        chunk="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        block="${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}"
+        i=0
+        while [ "$i" -lt 96 ]; do
+            printf '%s\n' "$block" >&2
+            i=$((i + 1))
+        done
+        printf 'STDERR_TAIL_MARKER_END\n' >&2
+        exit "${FAKE_CLI_AGY_EXIT_CODE:-${FAKE_CLI_EXIT_CODE:-2}}"
+        ;;
+    soft_deny)
+        emit_soft_deny
+        conv_id="${FAKE_CLI_AGY_CONV_ID:-fake-agy-softdeny-001}"
+        reply="${FAKE_CLI_AGY_TEXT:-soft-deny completed}"
+        printf '{"event":"init","conversation_id":"%s","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n' "$conv_id"
+        printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s","usage":{"input_tokens":12,"output_tokens":8}}}\n' "$conv_id" "$reply"
+        exit "$exit_code"
+        ;;
+    soft_deny_overflow)
+        emit_soft_deny
+        chunk="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        block="${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}${chunk}"
+        i=0
+        while [ "$i" -lt 96 ]; do
+            printf '%s\n' "$block" >&2
+            i=$((i + 1))
+        done
+        conv_id="${FAKE_CLI_AGY_CONV_ID:-fake-agy-overflow-001}"
+        reply="${FAKE_CLI_AGY_TEXT:-overflow completed}"
+        printf '{"event":"init","conversation_id":"%s","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n' "$conv_id"
+        printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s","usage":{"input_tokens":12,"output_tokens":8}}}\n' "$conv_id" "$reply"
+        exit "$exit_code"
+        ;;
+    missing_result)
+        printf '{"event":"init","conversation_id":"fake-agy-missing-001","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"step_update","step_update":{"conversation_id":"fake-agy-missing-001","step_index":0,"state":"DONE","step_type":"user_input"}}\n'
+        exit "$exit_code"
+        ;;
+    empty_stdout)
+        exit "$exit_code"
+        ;;
+    malformed_result)
+        printf '{"event":"init","conversation_id":"fake-agy-bad-001","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"result","result":"not-an-object"}\n'
+        exit "$exit_code"
+        ;;
+    result_error)
+        printf '{"event":"init","conversation_id":"fake-agy-err-001","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"result","result":{"conversation_id":"fake-agy-err-001","status":"ERROR","response":"","error":"%s","usage":{"input_tokens":0,"output_tokens":0}}}\n' "${FAKE_CLI_AGY_ERROR_MSG:-model execution failed}"
+        exit "$exit_code"
+        ;;
+    mismatched_conv)
+        printf '{"event":"init","conversation_id":"fake-agy-different-conv","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"result","result":{"conversation_id":"fake-agy-different-conv","status":"SUCCESS","response":"wrong session","usage":{"input_tokens":5,"output_tokens":5}}}\n'
+        exit "$exit_code"
+        ;;
+    signal)
+        set +e
+        if [ "${FAKE_CLI_IGNORE_SIGINT:-0}" = "1" ]; then
+            trap 'if [ -n "${FAKE_CLI_SIGNAL_LOG:-}" ]; then echo "SIGINT" >> "$FAKE_CLI_SIGNAL_LOG"; fi' INT
+        else
+            trap 'if [ -n "${FAKE_CLI_SIGNAL_LOG:-}" ]; then echo "SIGINT" >> "$FAKE_CLI_SIGNAL_LOG"; fi; exit 130' INT
+        fi
+        if [ "${FAKE_CLI_IGNORE_SIGTERM:-0}" = "1" ]; then
+            trap 'if [ -n "${FAKE_CLI_SIGNAL_LOG:-}" ]; then echo "SIGTERM" >> "$FAKE_CLI_SIGNAL_LOG"; fi' TERM
+        else
+            trap 'if [ -n "${FAKE_CLI_SIGNAL_LOG:-}" ]; then echo "SIGTERM" >> "$FAKE_CLI_SIGNAL_LOG"; fi; exit 143' TERM
+        fi
+        printf '{"event":"init","conversation_id":"conv-signal","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        while :; do
+            sleep 0.05 || true
+        done
+        ;;
+    sleep)
+        printf '{"event":"init","conversation_id":"conv-sleep","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        sleep "${FAKE_CLI_SLEEP_SEC:-30}"
+        exit "$exit_code"
+        ;;
+    exit)
+        if [ -n "${FAKE_CLI_STDERR_MSG:-}" ]; then
+            printf '%s\n' "$FAKE_CLI_STDERR_MSG" >&2
+        fi
+        exit "${FAKE_CLI_AGY_EXIT_CODE:-${FAKE_CLI_EXIT_CODE:-2}}"
+        ;;
+    empty_text)
+        printf '{"event":"init","conversation_id":"fake-agy-empty","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n'
+        printf '{"event":"result","result":{"conversation_id":"fake-agy-empty","status":"SUCCESS","response":"","usage":{"input_tokens":5,"output_tokens":0}}}\n'
+        exit "$exit_code"
+        ;;
+    concurrency)
+        active_dir="${FAKE_CLI_CONCURRENCY_DIR:-}"
+        if [ -n "$active_dir" ]; then
+            marker="${active_dir}/active.agy.$$"
+            : > "$marker"
+            trap 'rm -f "$marker"' EXIT
+            count=$(ls -1 "${active_dir}"/active.agy.* 2>/dev/null | wc -l | tr -d ' ')
+            printf '%s\n' "$count" >> "${active_dir}/counts.agy"
+            total=$(ls -1 "${active_dir}"/active.* 2>/dev/null | wc -l | tr -d ' ')
+            printf '%s\n' "$total" >> "${active_dir}/counts.total"
+        fi
+        printf '{"event":"init","conversation_id":"fake-agy-conc-%s","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n' "$$"
+        sleep "${FAKE_CLI_SLEEP_SEC:-0.15}"
+        if [ -n "$active_dir" ]; then
+            count=$(ls -1 "${active_dir}"/active.agy.* 2>/dev/null | wc -l | tr -d ' ')
+            printf '%s\n' "$count" >> "${active_dir}/counts.agy"
+        fi
+        printf '{"event":"result","result":{"conversation_id":"fake-agy-conc-%s","status":"SUCCESS","response":"conc-agy-%s","usage":{"input_tokens":10,"output_tokens":5}}}\n' "$$" "$$"
+        exit "$exit_code"
+        ;;
+    *)
+        conv_id="${FAKE_CLI_AGY_CONV_ID:-fake-agy-conv-001}"
+        resumed="false"
+        prev=""
+        for arg in "$@"; do
+            if [ "$prev" = "--conversation" ]; then
+                conv_id="$arg"
+                resumed="true"
+            fi
+            case "$arg" in
+                --conversation=*)
+                    conv_id="${arg#--conversation=}"
+                    resumed="true"
+                    ;;
+            esac
+            prev="$arg"
+        done
+        init_conv_id="${FAKE_CLI_AGY_INIT_CONV_ID:-$conv_id}"
+        printf '{"event":"init","conversation_id":"%s","init":{"cwd":"/workspace/example","tools":[],"permission_mode":"request-review"}}\n' "$init_conv_id"
+        if [ "$resumed" = "true" ]; then
+            printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"intermediate-ignored"}}\n' "$conv_id"
+            printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"resumed:%s","usage":{"input_tokens":15,"output_tokens":25}}}\n' "$conv_id" "$conv_id"
+        else
+            reply="${FAKE_CLI_AGY_TEXT:-hello from fake agy}"
+            delta="${FAKE_CLI_AGY_INTERMEDIATE_DELTA:-intermediate-draft-ignored}"
+            printf '{"event":"step_update","step_update":{"conversation_id":"%s","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"%s"}}\n' "$conv_id" "$delta"
+            printf '{"event":"result","result":{"conversation_id":"%s","status":"SUCCESS","response":"%s","usage":{"input_tokens":15,"output_tokens":25}}}\n' "$conv_id" "$reply"
+        fi
+        exit "$exit_code"
+        ;;
+esac
