@@ -18,6 +18,7 @@ const (
 	OpResume  Op = "resume"
 	OpCompare Op = "compare"
 	OpChain   Op = "chain"
+	OpStatus  Op = "status"
 )
 
 // CallContext captures runtime execution signals used for policy evaluation.

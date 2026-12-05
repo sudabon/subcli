@@ -88,28 +88,28 @@ func newRunCmd(deps *Deps) *cobra.Command {
 			if !noStore && runErr == nil && res.ExitCode == 0 {
 				if providerSessionID == "" {
 					fmt.Fprintln(deps.Stderr, "警告: プロバイダからセッション ID が返らなかったため、セッションを保存できませんでした。")
-					return nil
-				}
-				store, storeErr := deps.OpenStore()
-				if storeErr != nil {
-					deps.Logger.Warn("failed to open session store", logging.Field{Key: "error", Value: storeErr.Error()})
-					fmt.Fprintf(deps.Stderr, "警告: セッションストアを開けませんでした: %v\n", storeErr)
 				} else {
-					now := deps.Now().UTC()
-					rec, createErr := store.Create(cmd.Context(), session.Record{
-						Provider:          prov.ID(),
-						ProviderSessionID: providerSessionID,
-						Cwd:               workDir,
-						CreatedAt:         now,
-						LastRunAt:         now,
-						PromptPreview:     prompt,
-					})
-					_ = store.Close()
-					if createErr != nil {
-						deps.Logger.Warn("failed to save session", logging.Field{Key: "error", Value: createErr.Error()})
-						fmt.Fprintf(deps.Stderr, "警告: セッションの保存に失敗しました: %v\n", createErr)
+					store, storeErr := deps.OpenStore()
+					if storeErr != nil {
+						deps.Logger.Warn("failed to open session store", logging.Field{Key: "error", Value: storeErr.Error()})
+						fmt.Fprintf(deps.Stderr, "警告: セッションストアを開けませんでした: %v\n", storeErr)
 					} else {
-						fmt.Fprintf(deps.Stderr, "session: %s\n", rec.ID)
+						now := deps.Now().UTC()
+						rec, createErr := store.Create(cmd.Context(), session.Record{
+							Provider:          prov.ID(),
+							ProviderSessionID: providerSessionID,
+							Cwd:               workDir,
+							CreatedAt:         now,
+							LastRunAt:         now,
+							PromptPreview:     prompt,
+						})
+						_ = store.Close()
+						if createErr != nil {
+							deps.Logger.Warn("failed to save session", logging.Field{Key: "error", Value: createErr.Error()})
+							fmt.Fprintf(deps.Stderr, "警告: セッションの保存に失敗しました: %v\n", createErr)
+						} else {
+							fmt.Fprintf(deps.Stderr, "session: %s\n", rec.ID)
+						}
 					}
 				}
 			}
@@ -156,6 +156,7 @@ func executeHeadless(
 		return runner.Result{ExitCode: 1}, "", err
 	}
 
+	req.Auth = pcfg.Auth
 	// Validate arguments before resolving or launching the binary.
 	if _, err := prov.HeadlessArgv(req); err != nil {
 		return runner.Result{ExitCode: 1}, "", err
@@ -164,6 +165,9 @@ func executeHeadless(
 	binPath, err := deps.LookPath(prov.Binary())
 	if err != nil {
 		return runner.Result{ExitCode: 1}, "", fmt.Errorf("%s CLI (%s) が見つかりません: %w", prov.ID(), prov.Binary(), err)
+	}
+	if err := validateHeadlessVersion(parentCtx, deps, prov, pcfg.Auth, binPath, baseEnv); err != nil {
+		return runner.Result{ExitCode: 1}, "", err
 	}
 
 	var renderer render.Renderer
@@ -181,6 +185,10 @@ func executeHeadless(
 
 	output := renderStatus{cancel: cancelTimeout}
 	var providerSessionID string
+	requireTerminal := false
+	if v, ok := prov.(provider.TerminalResultValidator); ok && v.RequireTerminalResult() {
+		requireTerminal = true
+	}
 	res, runErr := runner.Run(runCtx, runner.Options{
 		BinPath:  binPath,
 		Provider: prov,
@@ -189,18 +197,31 @@ func executeHeadless(
 		BaseEnv:  baseEnv,
 		Logger:   deps.Logger,
 		OnEvent: func(ev event.Event) {
-			if providerSessionID == "" && ev.SessionID != "" {
+			if !requireTerminal && providerSessionID == "" && ev.SessionID != "" {
 				providerSessionID = ev.SessionID
 			}
 			output.check(renderer.Render(ev))
 		},
 	})
+	if res.TerminalSessionID != "" && (requireTerminal || providerSessionID == "") {
+		providerSessionID = res.TerminalSessionID
+	}
 	output.check(renderer.Flush())
 	if output.err != nil {
 		return res, providerSessionID, output.err
 	}
 	return res, providerSessionID, runErr
 }
+
+type outputWriteError struct {
+	err error
+}
+
+func (e *outputWriteError) Error() string {
+	return fmt.Sprintf("出力の書き込みに失敗しました: %v", e.err)
+}
+
+func (e *outputWriteError) Unwrap() error { return e.err }
 
 // Renderer callbacks are serialized by each runner. Stop child processes when output fails.
 type renderStatus struct {
@@ -210,21 +231,35 @@ type renderStatus struct {
 
 func (r *renderStatus) check(err error) {
 	if err != nil && r.err == nil {
-		r.err = fmt.Errorf("出力の書き込みに失敗しました: %w", err)
+		r.err = &outputWriteError{err: err}
 		r.cancel()
 	}
 }
 
 func finalizeHeadlessExit(deps *Deps, provID string, res runner.Result, runErr error) error {
+	if res.SoftDenyCount > 0 {
+		warnSoftDeny(deps.Stderr, provID, res.SoftDenyCount, res.SoftDenyActions)
+	}
 	if res.Stderr != "" && (res.ExitCode != 0 || runErr != nil) {
 		fmt.Fprint(deps.Stderr, res.Stderr)
 		if !strings.HasSuffix(res.Stderr, "\n") {
 			fmt.Fprintln(deps.Stderr)
 		}
 	}
-	if runErr != nil && !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded) {
+	// Only the runner's cancellation flags select the execution timeout messages.
+	// Preflight failures carry their own diagnostic and use the normal error path.
+	executionInterrupted := (res.Canceled && errors.Is(runErr, context.Canceled)) ||
+		(res.TimedOut && errors.Is(runErr, context.DeadlineExceeded))
+	if runErr != nil && !executionInterrupted {
 		if errors.Is(runErr, provider.ErrUnsupported) {
 			return fmt.Errorf("%s はヘッドレス実行に対応していません", provID)
+		}
+		var writeErr *outputWriteError
+		if errors.As(runErr, &writeErr) {
+			return runErr
+		}
+		if res.Started && res.ExitCode != 0 {
+			return &ExitError{Code: res.ExitCode, Err: runErr}
 		}
 		return runErr
 	}

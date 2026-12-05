@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sudabon/subcli/internal/config"
 	"github.com/sudabon/subcli/internal/memory"
-	"github.com/sudabon/subcli/internal/policy"
 	"github.com/sudabon/subcli/internal/provider"
 )
 
@@ -326,8 +326,10 @@ func TestOpenCmd_SharedMemoryIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		deps := testDeps(t)
-		deps.DetectContext = func() policy.CallContext {
-			return policy.CallContext{StdinIsTTY: true, UnderAgent: true, AgentHint: "env:CLAUDECODE"}
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Claude.Auth = provider.AuthMode("undefined")
+			return cfg, nil
 		}
 		deps.LookPath = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
 		deps.Getwd = func() (string, error) { return repo, nil }
@@ -340,7 +342,7 @@ func TestOpenCmd_SharedMemoryIntegration(t *testing.T) {
 		deps.Stderr = &bytes.Buffer{}
 
 		cmd := NewRootCmd(deps)
-		cmd.SetArgs([]string{"open", "--memory", "agy"})
+		cmd.SetArgs([]string{"open", "--memory", "claude"})
 		err := cmd.Execute()
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code == 0 {

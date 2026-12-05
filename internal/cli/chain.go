@@ -98,8 +98,8 @@ func newChainCmd(deps *Deps) *cobra.Command {
 			}
 
 			baseEnv := deps.Environ()
-			chainSteps := make([]runner.ChainStep, 0, len(resolved))
-			for _, s := range resolved {
+			requests := make([]provider.RunRequest, len(resolved))
+			for i, s := range resolved {
 				if err := validateAPIKey(s.pcfg, baseEnv); err != nil {
 					return err
 				}
@@ -108,6 +108,7 @@ func newChainCmd(deps *Deps) *cobra.Command {
 					Model:  model,
 					Cwd:    workDir,
 					Perm:   perm,
+					Auth:   s.pcfg.Auth,
 				}
 				if _, err := s.prov.HeadlessArgv(req); err != nil {
 					if errors.Is(err, provider.ErrUnsupported) {
@@ -115,15 +116,28 @@ func newChainCmd(deps *Deps) *cobra.Command {
 					}
 					return err
 				}
+				req.Prompt = ""
+				requests[i] = req
+			}
+
+			checkedVersions := make(map[string]struct{}, len(resolved))
+			chainSteps := make([]runner.ChainStep, 0, len(resolved))
+			for i, s := range resolved {
 				binPath, err := deps.LookPath(s.prov.Binary())
 				if err != nil {
 					return fmt.Errorf("%s CLI (%s) が見つかりません: %w", s.prov.ID(), s.prov.Binary(), err)
 				}
-				req.Prompt = ""
+				verKey := s.prov.ID() + "\x00" + binPath + "\x00" + string(s.pcfg.Auth)
+				if _, done := checkedVersions[verKey]; !done {
+					if err := validateHeadlessVersion(cmd.Context(), deps, s.prov, s.pcfg.Auth, binPath, baseEnv); err != nil {
+						return err
+					}
+					checkedVersions[verKey] = struct{}{}
+				}
 				chainSteps = append(chainSteps, runner.ChainStep{
 					Provider: s.prov,
 					BinPath:  binPath,
-					Request:  req,
+					Request:  requests[i],
 					Auth:     s.pcfg.Auth,
 					BaseEnv:  baseEnv,
 				})
@@ -160,9 +174,12 @@ func newChainCmd(deps *Deps) *cobra.Command {
 						output.check(ttyRenderer.Render(ev))
 					}
 				},
-				OnStepComplete: func(_, _ int, _ runner.ChainStepResult) {
+				OnStepComplete: func(stepIndex, _ int, stepRes runner.ChainStepResult) {
 					if ttyRenderer != nil {
 						output.check(ttyRenderer.Flush())
+					}
+					if stepRes.Result.SoftDenyCount > 0 {
+						warnSoftDenyStep(deps.Stderr, stepIndex, stepRes.Provider, stepRes.Result.SoftDenyCount, stepRes.Result.SoftDenyActions)
 					}
 				},
 			})

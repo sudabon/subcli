@@ -118,3 +118,37 @@ func TestNullOutputIsNotTerminal(t *testing.T) {
 		t.Fatalf("%s output detected as a terminal", os.DevNull)
 	}
 }
+
+func TestTTYRenderer_AgyToolInputSummaryAndFinalResponse(t *testing.T) {
+	var buf bytes.Buffer
+	r := render.NewTTYRenderer(&buf, provider.AuthSubscription, false)
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	events := []event.Event{
+		{Provider: "agy", Kind: event.ToolCall, ToolName: "run_command", ToolInput: json.RawMessage(`{"CommandLine":"git status --short"}`), At: now},
+		{Provider: "agy", Kind: event.ToolCall, ToolName: "read_file", ToolInput: json.RawMessage(`{"Path":"/workspace/example/hello.txt"}`), At: now},
+		{Provider: "agy", Kind: event.Text, Text: "final answer\n", At: now},
+		{Provider: "agy", Kind: event.Usage, Usage: &event.UsageInfo{InputTokens: 120, OutputTokens: 30}, At: now},
+		{Provider: "agy", Kind: event.Completed, SessionID: "conv-1", Text: "final answer\n", At: now},
+	}
+	for _, ev := range events {
+		if err := r.Render(ev); err != nil {
+			t.Fatalf("Render error: %v", err)
+		}
+	}
+	if err := r.Flush(); err != nil {
+		t.Fatalf("Flush error: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		"[agy] tool: run_command (git status --short)",
+		"[agy] tool: read_file (/workspace/example/hello.txt)",
+		"[agy] usage: in=120 out=30",
+		"[agy] final answer",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("agy TTY output missing %q:\n%s", want, out)
+		}
+	}
+}

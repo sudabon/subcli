@@ -36,12 +36,15 @@ type Options struct {
 
 // Result summarizes the outcome of a completed headless execution.
 type Result struct {
-	Started         bool
-	ExitCode        int
-	Stderr          string
-	StderrTruncated bool
-	TimedOut        bool
-	Canceled        bool
+	Started           bool
+	ExitCode          int
+	Stderr            string
+	StderrTruncated   bool
+	SoftDenyCount     int
+	SoftDenyActions   []string
+	TerminalSessionID string
+	TimedOut          bool
+	Canceled          bool
 }
 
 // Run executes the provider CLI headlessly, streaming stdout line-by-line via
@@ -60,7 +63,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}, err
 	}
 
-	argv, err := opts.Provider.HeadlessArgv(opts.Request)
+	req := opts.Request
+	if req.Auth != "" && opts.Auth != "" && req.Auth != opts.Auth {
+		return Result{ExitCode: 1}, fmt.Errorf("runner: auth mode mismatch (request=%q, options=%q)", req.Auth, opts.Auth)
+	}
+	if opts.Auth != "" {
+		req.Auth = opts.Auth
+	}
+	argv, err := opts.Provider.HeadlessArgv(req)
 	if err != nil {
 		return Result{ExitCode: 1}, err
 	}
@@ -88,6 +98,19 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		stderrCap = DefaultStderrCap
 	}
 	stderrBuf := NewRingBuffer(stderrCap)
+	var softDenyMatcher func(string) bool
+	if detector, ok := opts.Provider.(provider.SoftDenyDetector); ok {
+		softDenyMatcher = detector.IsSoftDenyNotice
+	}
+	var softDenyActionExtractor func(string) string
+	if extractor, ok := opts.Provider.(provider.SoftDenyActionExtractor); ok {
+		softDenyActionExtractor = extractor.ExtractSoftDenyAction
+	}
+	var softDenyEventDetector provider.SoftDenyEventDetector
+	if evDetector, ok := opts.Provider.(provider.SoftDenyEventDetector); ok {
+		softDenyEventDetector = evDetector
+	}
+	stderrMon := newStderrMonitor(stderrBuf, softDenyMatcher, softDenyActionExtractor)
 
 	// exec.CommandContext is anchored on an internal context so our watcher controls
 	// graceful SIGINT -> SIGTERM -> SIGKILL escalation across the child process group.
@@ -102,7 +125,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.Provider.ID() == "codex" && opts.Request.Prompt == "-" {
 		cmd.Stdin = strings.NewReader(opts.Request.Prompt)
 	}
-	cmd.Env = opts.Provider.ChildEnv(baseEnv, opts.Auth)
+	cmd.Env = provider.HeadlessChildEnv(opts.Provider, baseEnv, req.Auth)
 	if opts.Request.Cwd != "" {
 		cmd.Dir = opts.Request.Cwd
 	}
@@ -112,7 +135,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return Result{ExitCode: 1}, fmt.Errorf("stdout パイプの作成に失敗しました: %w", err)
 	}
 	defer stdoutPipe.Close()
-	cmd.Stderr = stderrBuf
+	cmd.Stderr = stderrMon
 
 	group, err := startProcessGroup(cmd)
 	if err != nil {
@@ -133,6 +156,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	var streamErr error
 	terminalFailure := false
+	completedSeen := false
+	terminalSessionID := ""
+	eventSoftDenyCount := 0
+	var eventSoftDenyActions []string
+	var eventSeenActions map[string]struct{}
 	reader := bufio.NewReader(stdoutPipe)
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -156,6 +184,24 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				}
 				for _, ev := range events {
 					terminalFailure = terminalFailure || ev.TerminalError
+					if ev.Kind == event.Completed {
+						completedSeen = true
+						terminalSessionID = strings.TrimSpace(ev.SessionID)
+					}
+					if softDenyEventDetector != nil {
+						if action, denied := softDenyEventDetector.SoftDenyFromEvent(ev); denied {
+							eventSoftDenyCount++
+							if action != "" && len(eventSoftDenyActions) < maxSoftDenyActions {
+								if eventSeenActions == nil {
+									eventSeenActions = make(map[string]struct{})
+								}
+								if _, exists := eventSeenActions[action]; !exists {
+									eventSeenActions[action] = struct{}{}
+									eventSoftDenyActions = append(eventSoftDenyActions, action)
+								}
+							}
+						}
+					}
 					if opts.OnEvent != nil {
 						opts.OnEvent(ev)
 					}
@@ -174,15 +220,28 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	waitErr := cmd.Wait()
 	close(procDone)
 	<-watcherDone
+	stderrMon.Finish()
+
+	softDenyCount := stderrMon.SoftDenyCount()
+	softDenyActions := stderrMon.SoftDenyActions()
+	if eventSoftDenyCount > softDenyCount {
+		softDenyCount = eventSoftDenyCount
+	}
+	if len(softDenyActions) == 0 && len(eventSoftDenyActions) > 0 {
+		softDenyActions = eventSoftDenyActions
+	}
 
 	ctxErr := ctx.Err()
 	res := Result{
-		Started:         true,
-		ExitCode:        ExitCodeFromError(waitErr),
-		Stderr:          stderrBuf.String(),
-		StderrTruncated: stderrBuf.Truncated(),
-		TimedOut:        errors.Is(ctxErr, context.DeadlineExceeded),
-		Canceled:        errors.Is(ctxErr, context.Canceled),
+		Started:           true,
+		ExitCode:          ExitCodeFromError(waitErr),
+		Stderr:            stderrBuf.String(),
+		StderrTruncated:   stderrBuf.Truncated(),
+		SoftDenyCount:     softDenyCount,
+		SoftDenyActions:   softDenyActions,
+		TerminalSessionID: terminalSessionID,
+		TimedOut:          errors.Is(ctxErr, context.DeadlineExceeded),
+		Canceled:          errors.Is(ctxErr, context.Canceled),
 	}
 
 	if ctxErr != nil && res.ExitCode == 0 {
@@ -190,6 +249,21 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			res.ExitCode = 124
 		} else {
 			res.ExitCode = 130
+		}
+	}
+
+	if validator, ok := opts.Provider.(provider.TerminalResultValidator); ok && validator.RequireTerminalResult() {
+		if waitErr == nil && ctxErr == nil && res.ExitCode == 0 && !terminalFailure && streamErr == nil {
+			switch {
+			case !completedSeen:
+				streamErr = fmt.Errorf("%s の終端 result イベントを受信できませんでした", opts.Provider.ID())
+			case terminalSessionID == "":
+				streamErr = fmt.Errorf("%s の終端 result イベントに会話 ID が含まれていませんでした", opts.Provider.ID())
+			default:
+				if reqSess := strings.TrimSpace(opts.Request.ProviderSessionID); reqSess != "" && terminalSessionID != reqSess {
+					streamErr = fmt.Errorf("%s の継続応答の会話 ID が要求と一致しません（要求: %s, 応答: %s）", opts.Provider.ID(), reqSess, terminalSessionID)
+				}
+			}
 		}
 	}
 

@@ -12,7 +12,7 @@ import (
 func TestPolicyMatrix(t *testing.T) {
 	providers := []string{"claude", "codex", "agy"}
 	authModes := []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey}
-	ops := []Op{OpLogin, OpOpen, OpRun, OpResume, OpCompare, OpChain}
+	ops := []Op{OpLogin, OpOpen, OpRun, OpResume, OpCompare, OpChain, OpStatus}
 	contexts := []struct {
 		name string
 		cc   CallContext
@@ -27,17 +27,12 @@ func TestPolicyMatrix(t *testing.T) {
 
 	expectedAllow := func(prov string, auth provider.AuthMode, op Op, cc CallContext) bool {
 		switch {
+		case op == OpStatus:
+			return auth == provider.AuthSubscription && (prov == "codex" || prov == "agy")
 		case auth == provider.AuthAPIKey && op == OpLogin:
 			return false
-		case prov == "claude" || prov == "codex":
+		case prov == "claude" || prov == "codex" || prov == "agy":
 			return true
-		case prov == "agy" && auth == provider.AuthAPIKey:
-			return true
-		case prov == "agy" && auth == provider.AuthSubscription:
-			if op == OpLogin || op == OpOpen {
-				return cc.StdinIsTTY && cc.StdoutIsTTY && !cc.UnderAgent && cc.AncestryError == nil
-			}
-			return false
 		default:
 			return false
 		}
@@ -60,11 +55,6 @@ func TestPolicyMatrix(t *testing.T) {
 							}
 							if !strings.HasPrefix(got.DocURL, "https://") {
 								t.Errorf("denied decision DocURL = %q, want https:// URL", got.DocURL)
-							}
-							if prov == "agy" && auth == provider.AuthSubscription && (op == OpLogin || op == OpOpen) && ctx.cc.UnderAgent {
-								if !strings.Contains(got.Reason, ctx.cc.AgentHint) {
-									t.Errorf("expected AgentHint %q in reason %q", ctx.cc.AgentHint, got.Reason)
-								}
 							}
 						}
 					})

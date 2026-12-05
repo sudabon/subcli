@@ -8,40 +8,31 @@
 ### Requirement: 許可マトリクスによる実行前ポリシー判定
 システムは、プロバイダ・認証モード（`subscription` / `api_key`）・操作種別（`login`, `open`, `run`, `resume`, `compare`, `chain`）・実行コンテキスト（TTY の有無および他 AI エージェント配下かどうか）に基づき、これらの操作で公式 CLI の子プロセスを起動する前に操作の可否を判定しなければならない（SHALL）。不許可と判定された場合、システムは子プロセスを一切起動せず、日本語の拒否理由と根拠となる公式ドキュメント URL を表示して非ゼロ終了コードで終了しなければならない（MUST）。
 
-#### Scenario: claude / codex のサブスク認証で許可操作を実行する
-- **WHEN** `claude` または `codex` の `subscription` モードで `login`, `open`, `run`, `resume`, `compare`, `chain` のいずれかの可否を判定する
-- **THEN** ポリシー判定は許可を返す
+#### Scenario: claude / codex / agy のサブスク認証で許可操作を実行する
+- **WHEN** `claude`、`codex`、または `agy` の `subscription` モードで `login`, `open`, `run`, `resume`, `compare`, `chain` のいずれかの可否を判定する
+- **THEN** ポリシー判定は許可を返す（TTY 状態や他 AI エージェント配下であるかを問わない）
 
-#### Scenario: agy サブスク認証でヘッドレス・比較・連携を実行しようとする
-- **WHEN** `agy` の `subscription` モードで `run`, `resume`, `compare`, `chain` のいずれかの可否を判定する
+#### Scenario: API キーモードで login を実行しようとする
+- **WHEN** `claude`、`codex`、または `agy` の `api_key` モードで `login` の可否を判定する
 - **THEN** ポリシー判定は拒否を返し、日本語の理由と公式参照 URL を提示し、子プロセスを起動しない
 
-#### Scenario: agy API キーモードで全操作を判定する
+#### Scenario: agy API キーモードで login 以外の操作を判定する
 - **WHEN** `agy` の `api_key` モードで `open`, `run`, `resume`, `compare`, `chain` のいずれかの可否を判定する
 - **THEN** ポリシー判定は許可を返す
 
-### Requirement: agy サブスクの対話起動・ログインにおける TTY および非エージェント制約
-システムは、`agy` の `subscription` モードにおける `login` および `open` 操作を、標準入力・標準出力がともに TTY であり、かつ他の AI エージェント配下で実行されていない場合にのみ許可しなければならない（SHALL）。
-
-#### Scenario: ターミナルから直接 agy を open する
-- **WHEN** ユーザーが標準入力・標準出力がともに TTY であり他の AI エージェント配下ではない環境から `subcli open agy`（`auth=subscription`）を実行する
-- **THEN** ポリシー判定は許可を返す
-
-#### Scenario: 他の AI エージェント配下または非 TTY から agy を open / login する
-- **WHEN** Claude Code や Codex 等の他 AI エージェントのシェル実行ツール配下、または標準入力・標準出力のいずれかが非 TTY、または祖先プロセスを確認できない環境から `subcli open agy` または `subcli login agy`（`auth=subscription`）を実行する
-- **THEN** ポリシー判定は拒否を返し、検出理由と公式参照 URL を表示して終了する
-
-### Requirement: 他 AI エージェント配下実行のヒューリスティック検出
-システムは、実行環境が他の AI エージェント配下にあるかを以下の両方で検出し、いずれかに該当した場合はエージェント配下と判定しなければならない（SHALL）。
+### Requirement: 実行コンテキスト制約機構と他 AI エージェント配下実行のヒューリスティック検出
+システムは、将来的な規約変更に備えて実行コンテキスト（TTY の有無および他 AI エージェント配下かどうか）に基づくガード機構（`RequireDirectTTY`）およびヒューリスティック検出を備えなければならない（SHALL）。他 AI エージェント配下検出は以下の両方を検査し、いずれかに該当した場合はエージェント配下と判定する。
 1. Phase 0 で確定した既知のエージェント環境変数（例: `CLAUDECODE`、`CODEX_SANDBOX*` 等）の存在。
 2. 親プロセスチェーンを最大 10 階層まで遡った際に、既知の AI エージェントプロセス名（`claude`, `codex`, `agy`, `opencode`, `openclaw`, `cursor-agent` 等）が存在すること。
 
+2026-12-01 確認の Google Antigravity 追加利用規約（`https://antigravity.google/terms/`）では未改変ハーネスを他ハーネスからツール/サブエージェントとして呼び出すことが明示的に許可されたため、現行マトリクスでは `agy` を含む全プロバイダで `RequireDirectTTY` を無効とする。
+
 #### Scenario: 環境変数によるエージェント配下検出
-- **WHEN** 既知の AI エージェント用環境変数が設定された状態で `subcli` を実行する
+- **WHEN** 既知の AI エージェント用環境変数が設定された状態で `detectUnderAgent` を実行する
 - **THEN** システムは他 AI エージェント配下と判定し、検出した環境変数名を検出理由として記録する
 
 #### Scenario: 親プロセスチェーンによるエージェント配下検出
-- **WHEN** 環境変数が未設定であっても、最大 10 階層以内の祖先プロセスに既知の AI エージェント名が含まれる状態で `subcli` を実行する
+- **WHEN** 環境変数が未設定であっても、最大 10 階層以内の祖先プロセスに既知の AI エージェント名が含まれる状態で `detectUnderAgent` を実行する
 - **THEN** システムは他 AI エージェント配下と判定し、検出した祖先プロセス名を検出理由として記録する
 
 ### Requirement: 複数アカウント自動切替と外部サーバ化の禁止
@@ -61,3 +52,18 @@
 #### Scenario: CI での静的遵守テスト実行
 - **WHEN** 自動テストスイートを実行する
 - **THEN** 認証情報非アクセス検査、HTTP 依存範囲検査、危険フラグ検査、および許可マトリクス全セル検査のすべてが合格する
+
+### Requirement: 利用枠照会の実行前ポリシー判定
+システムは利用枠照会のために公式 CLI を起動する前に、利用枠照会操作の許可をプロバイダと認証モードに基づいて判定しなければならない（SHALL）。起動を許可するのは `subscription` の Codex と agy とし、TTY の有無を問わない。許可された操作は公式 CLI の利用枠照会とその初期化・能力確認に限る。CLI にログイン、推論、リセット操作を指示したり、認証ファイル、キーチェーン、OAuth 資格情報、提供元の直接 HTTP 呼び出しで照会を代替したりしてはならない（MUST NOT）。Claude の statusline 入力は受信用のローカル処理で完結する。
+
+#### Scenario: サブスクリプション利用枠をパイプ経由で照会する
+- **WHEN** `subscription` の Codex または agy に対して利用枠の照会可否を判定する
+- **THEN** 許可され、当該公式 CLI の利用枠照会に必要な固定引数とリクエストが使用される
+
+#### Scenario: プロバイダの照会が拒否される
+- **WHEN** 利用枠照会のポリシー判定で拒否されたプロバイダがある
+- **THEN** 当該プロバイダの公式 CLI は起動されず、一覧には拒否理由が示され、他プロバイダの照会結果も出力される
+
+#### Scenario: API キーモードで利用枠の照会可否を判定する
+- **WHEN** `api_key` のプロバイダに対してサブスクリプション利用枠の照会可否を判定する
+- **THEN** 許可されず、当該 CLI を起動せずに対象外として表示される

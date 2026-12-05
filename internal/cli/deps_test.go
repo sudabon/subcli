@@ -32,9 +32,6 @@ func testDeps(t *testing.T) Deps {
 		RunInteractive: func(context.Context, string, []string, []string, io.Reader, io.Writer, io.Writer) (int, error) {
 			return 1, errors.New("unexpected interactive command")
 		},
-		RunCapture: func(context.Context, string, []string, []string) (string, error) {
-			return "", errors.New("unexpected capture")
-		},
 		Environ:        fakeCLIEnv,
 		Getwd:          func() (string, error) { return root, nil },
 		OpenStore:      func() (*session.Store, error) { return session.Open(filepath.Join(root, "sessions.db")) },

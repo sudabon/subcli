@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sudabon/subcli/internal/config"
 	"github.com/sudabon/subcli/internal/logging"
 	"github.com/sudabon/subcli/internal/policy"
 	"github.com/sudabon/subcli/internal/provider"
@@ -219,12 +220,40 @@ func TestLoginCmd(t *testing.T) {
 		}
 	})
 
-	t.Run("agy subscription login denied under agent without launching CLI", func(t *testing.T) {
+	t.Run("agy subscription login allowed even under agent", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		var gotBin string
+		deps := testDeps(t)
+		deps.DetectContext = func() policy.CallContext {
+			return policy.CallContext{StdinIsTTY: true, StdoutIsTTY: true, UnderAgent: true, AgentHint: "env:CLAUDECODE"}
+		}
+		deps.LookPath = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
+		deps.RunInteractive = func(_ context.Context, binPath string, _ []string, _ []string, _ io.Reader, _, _ io.Writer) (int, error) {
+			gotBin = binPath
+			return 0, nil
+		}
+		deps.Environ = func() []string { return nil }
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"login", "agy"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("login agy under agent error: %v (stderr=%s)", err, stderr.String())
+		}
+		if gotBin != "/usr/local/bin/agy" {
+			t.Errorf("launched %q, want /usr/local/bin/agy", gotBin)
+		}
+	})
+
+	t.Run("agy api_key login denied by policy without launching CLI", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		called := false
 		deps := testDeps(t)
-		deps.DetectContext = func() policy.CallContext {
-			return policy.CallContext{StdinIsTTY: true, UnderAgent: true, AgentHint: "env:CLAUDECODE"}
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Agy.Auth = provider.AuthAPIKey
+			return cfg, nil
 		}
 		deps.LookPath = func(file string) (string, error) {
 			called = true
@@ -248,8 +277,8 @@ func TestLoginCmd(t *testing.T) {
 		if called {
 			t.Fatalf("CLI must not be looked up or launched when policy denies login")
 		}
-		if !strings.Contains(stderr.String(), "env:CLAUDECODE") || !strings.Contains(stderr.String(), "https://") {
-			t.Errorf("expected denial reason with AgentHint and DocURL on stderr, got:\n%s", stderr.String())
+		if !strings.Contains(stderr.String(), "api_key") || !strings.Contains(stderr.String(), "https://") {
+			t.Errorf("expected denial reason and DocURL on stderr, got:\n%s", stderr.String())
 		}
 	})
 }
@@ -289,16 +318,18 @@ func TestOpenCmd(t *testing.T) {
 		}
 	})
 
-	t.Run("open agy under agent is denied before exec", func(t *testing.T) {
+	t.Run("open agy under agent is allowed and execs official CLI", func(t *testing.T) {
 		var stderr bytes.Buffer
-		execCalled := false
+		var gotBin string
+		var gotArgv []string
 		deps := testDeps(t)
 		deps.DetectContext = func() policy.CallContext {
-			return policy.CallContext{StdinIsTTY: true, UnderAgent: true, AgentHint: "env:CLAUDECODE"}
+			return policy.CallContext{StdinIsTTY: true, StdoutIsTTY: true, UnderAgent: true, AgentHint: "env:CLAUDECODE"}
 		}
 		deps.LookPath = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
-		deps.ExecReplace = func(_ string, _ []string, _ []string) error {
-			execCalled = true
+		deps.ExecReplace = func(binPath string, argv []string, _ []string) error {
+			gotBin = binPath
+			gotArgv = argv
 			return nil
 		}
 		deps.Environ = func() []string { return nil }
@@ -307,16 +338,11 @@ func TestOpenCmd(t *testing.T) {
 
 		cmd := NewRootCmd(deps)
 		cmd.SetArgs([]string{"open", "agy"})
-		err := cmd.Execute()
-		var exitErr *ExitError
-		if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-			t.Fatalf("expected non-zero ExitError, got %v", err)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("open agy under agent error: %v (stderr=%s)", err, stderr.String())
 		}
-		if execCalled {
-			t.Fatalf("ExecReplace must not be called when policy denies")
-		}
-		if !strings.Contains(stderr.String(), "env:CLAUDECODE") || !strings.Contains(stderr.String(), "https://") {
-			t.Errorf("stderr missing reason/URL: %s", stderr.String())
+		if gotBin != "/usr/local/bin/agy" || !reflect.DeepEqual(gotArgv, []string{"agy"}) {
+			t.Errorf("exec = (%q, %v), want (/usr/local/bin/agy, [agy])", gotBin, gotArgv)
 		}
 	})
 

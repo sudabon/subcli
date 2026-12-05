@@ -42,3 +42,5 @@ jobs:
           go build ./cmd/subcli
       - name: Test native Windows process handling
         run: go test -v ./internal/runner ./internal/childcmd ./internal/policy -run 'TestWindows|TestRingBuffer'
+      - name: Test usage package on Windows
+        run: go test -v ./internal/usage

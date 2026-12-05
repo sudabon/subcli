@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,8 +49,9 @@ type Deps struct {
 	DetectContext  func() policy.CallContext
 	LookPath       func(file string) (string, error)
 	ExecReplace    func(binPath string, argv []string, env []string) error
-	RunInteractive func(ctx context.Context, binPath string, args []string, env []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
-	RunCapture     func(ctx context.Context, binPath string, args []string, env []string) (string, error)
+	RunInteractive   func(ctx context.Context, binPath string, args []string, env []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
+	RunCapture       func(ctx context.Context, binPath string, args []string, env []string) (string, error)
+	RunCaptureStdout func(ctx context.Context, binPath string, args []string, env []string) (string, error)
 	Environ        func() []string
 	Getwd          func() (string, error)
 	OpenStore      func() (*session.Store, error)
@@ -73,8 +75,9 @@ func DefaultDeps() Deps {
 		DetectContext:  policy.DetectCallContext,
 		LookPath:       exec.LookPath,
 		ExecReplace:    execInteractive,
-		RunInteractive: defaultRunInteractive,
-		RunCapture:     defaultRunCapture,
+		RunInteractive:   defaultRunInteractive,
+		RunCapture:       defaultRunCapture,
+		RunCaptureStdout: defaultRunCaptureStdout,
 		Environ:        os.Environ,
 		Getwd:          os.Getwd,
 		OpenStore:      session.OpenDefault,
@@ -103,8 +106,13 @@ func (d *Deps) normalize() {
 	if d.RunInteractive == nil {
 		d.RunInteractive = defaultRunInteractive
 	}
-	if d.RunCapture == nil {
+	if d.RunCapture == nil && d.RunCaptureStdout == nil {
 		d.RunCapture = defaultRunCapture
+		d.RunCaptureStdout = defaultRunCaptureStdout
+	} else if d.RunCapture == nil {
+		d.RunCapture = defaultRunCapture
+	} else if d.RunCaptureStdout == nil {
+		d.RunCaptureStdout = d.RunCapture
 	}
 	if d.Environ == nil {
 		d.Environ = os.Environ
@@ -157,6 +165,7 @@ func NewRootCmd(deps Deps) *cobra.Command {
 
 	root.AddCommand(
 		newDoctorCmd(&deps),
+		newStatusCmd(&deps),
 		newLoginCmd(&deps),
 		newOpenCmd(&deps),
 		newMemoryCmd(&deps),
@@ -208,14 +217,42 @@ func runForeground(cmd *exec.Cmd) (int, error) {
 	return 1, err
 }
 
-func defaultRunCapture(ctx context.Context, binPath string, args []string, env []string) (string, error) {
+func runCaptureStreams(ctx context.Context, binPath string, args []string, env []string) (string, string, error) {
 	cmd, err := childcmd.CommandContext(ctx, binPath, args...)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	// Bound the wait for output pipes still held open by a wrapper's descendants.
+	cmd.WaitDelay = 250 * time.Millisecond
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
+}
+
+func joinCaptureStreams(outStr, errStr string) string {
+	if outStr == "" {
+		return errStr
+	}
+	if errStr == "" {
+		return outStr
+	}
+	return outStr + "\n" + errStr
+}
+
+func defaultRunCapture(ctx context.Context, binPath string, args []string, env []string) (string, error) {
+	outStr, errStr, err := runCaptureStreams(ctx, binPath, args, env)
+	return joinCaptureStreams(outStr, errStr), err
+}
+
+func defaultRunCaptureStdout(ctx context.Context, binPath string, args []string, env []string) (string, error) {
+	outStr, errStr, err := runCaptureStreams(ctx, binPath, args, env)
+	if err == nil {
+		return outStr, nil
+	}
+	return joinCaptureStreams(outStr, errStr), err
 }
 
 func defaultComplianceText() (string, string) {

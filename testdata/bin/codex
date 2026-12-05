@@ -37,6 +37,30 @@ if [ -n "${FAKE_CLI_RECORD_STDIN:-}" ]; then
     cat > "$FAKE_CLI_RECORD_STDIN"
 fi
 
+if [ "${1:-}" = "app-server" ]; then
+    [ "$#" -eq 3 ] && [ "$2" = "--listen" ] && [ "$3" = "stdio://" ] || exit 2
+    IFS= read -r request
+    case "$request" in *'"method":"initialize"'*'"clientInfo"'*) ;; *) exit 2 ;; esac
+    printf '%s\n' '{"id":1,"result":{"userAgent":"fake"}}'
+    IFS= read -r request
+    case "$request" in *'"method":"initialized"'*) ;; *) exit 2 ;; esac
+    IFS= read -r request
+    case "$request" in *'"method":"account/rateLimits/read"'*) ;; *) exit 2 ;; esac
+    if [ -n "${FAKE_CLI_CODEX_USAGE_READY:-}" ]; then
+        : > "$FAKE_CLI_CODEX_USAGE_READY"
+        sleep 2 &
+        exec sleep 15
+    fi
+    printf '%s\n' '{"method":"account/rateLimits/updated","params":{}}' '{"id":"unrelated","result":{}}'
+    printf '%s' '{"id":2,"result":'
+    tr -d '\n' < "$FAKE_CLI_CODEX_USAGE_FIXTURE"
+    printf '%s\n' '}'
+    if [ -n "${FAKE_CLI_CODEX_USAGE_POST_REPLY_SLEEP:-}" ]; then
+        sleep "$FAKE_CLI_CODEX_USAGE_POST_REPLY_SLEEP"
+    fi
+    exit "${FAKE_CLI_CODEX_USAGE_POST_REPLY_EXIT:-0}"
+fi
+
 mode="${FAKE_CLI_CODEX_MODE:-${FAKE_CLI_MODE:-}}"
 exit_code="${FAKE_CLI_CODEX_EXIT_CODE:-${FAKE_CLI_EXIT_CODE:-0}}"
 
