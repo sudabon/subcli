@@ -55,7 +55,10 @@ if [ "${1:-}" = "app-server" ]; then
     printf '%s' '{"id":2,"result":'
     tr -d '\n' < "$FAKE_CLI_CODEX_USAGE_FIXTURE"
     printf '%s\n' '}'
-    exit 0
+    if [ -n "${FAKE_CLI_CODEX_USAGE_POST_REPLY_SLEEP:-}" ]; then
+        sleep "$FAKE_CLI_CODEX_USAGE_POST_REPLY_SLEEP"
+    fi
+    exit "${FAKE_CLI_CODEX_USAGE_POST_REPLY_EXIT:-0}"
 fi
 
 mode="${FAKE_CLI_CODEX_MODE:-${FAKE_CLI_MODE:-}}"

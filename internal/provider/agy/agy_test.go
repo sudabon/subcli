@@ -139,6 +139,9 @@ func TestHeadlessArgv(t *testing.T) {
 			if err := json.Unmarshal([]byte(rawSettings), &got); err != nil {
 				t.Fatalf("unmarshal --settings %q: %v", rawSettings, err)
 			}
+			if !strings.Contains(rawSettings, `"modelProvider":""`) {
+				t.Errorf("--settings JSON must explicitly include empty modelProvider for subscription: %s", rawSettings)
+			}
 			if got.ModelProvider != "" {
 				t.Errorf("modelProvider = %q, want empty string for subscription", got.ModelProvider)
 			}
@@ -322,6 +325,86 @@ func TestIsSoftDenyNotice(t *testing.T) {
 	}
 	if got := a.ExtractSoftDenyAction("warning: --mode plan has no effect while slash command expansion is disabled."); got != "" {
 		t.Errorf("unexpected action extracted from unrelated warning: %q", got)
+	}
+
+	// Regression tests for UTF-8 case-folding byte-length expansion (Ⱥ U+023A -> ⱥ, İ U+0130 -> i̇)
+	// and invalid UTF-8 sequences that previously caused slice-bounds panics.
+	for _, tc := range []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "multi-byte case expansion U+023A",
+			line: strings.Repeat("Ⱥ", 16) + ` a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`,
+			want: "command",
+		},
+		{
+			name: "multi-byte case expansion U+0130",
+			line: strings.Repeat("İ", 16) + ` a tool REQUIRED THE "write_file" PERMISSION that headless mode cannot prompt for, so it was auto-denied.`,
+			want: "write_file",
+		},
+		{
+			name: "invalid UTF-8 prefix",
+			line: "\xff\xfe\xfd" + ` a tool required the "mcp" permission that headless mode cannot prompt for, so it was auto-denied.`,
+			want: "mcp",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := a.ExtractSoftDenyAction(tc.line); got != tc.want {
+				t.Errorf("ExtractSoftDenyAction = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func FuzzExtractSoftDenyAction(f *testing.F) {
+	f.Add(`jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.`)
+	f.Add(strings.Repeat("Ⱥ", 20) + ` required the "command" permission headless mode cannot prompt for auto-denied`)
+	f.Add(strings.Repeat("İ", 20) + ` REQUIRED THE "write_file" PERMISSION headless mode cannot prompt for auto-denied`)
+	f.Add("\xff\xfe" + ` required the "command" permission headless mode cannot prompt for auto-denied`)
+	f.Add(`required the "--evil" permission headless mode cannot prompt for auto-denied`)
+
+	a := agy.New("")
+	f.Fuzz(func(t *testing.T, line string) {
+		got := a.ExtractSoftDenyAction(line)
+		if got != "" {
+			if !strings.Contains(line, got) {
+				t.Fatalf("extracted action %q is not a substring of input %q", got, line)
+			}
+			if len(got) > 64 || strings.HasPrefix(got, "-") {
+				t.Fatalf("extracted unsafe action %q", got)
+			}
+		}
+	})
+}
+
+func TestSoftDenyFromEvent(t *testing.T) {
+	a := agy.New("")
+
+	action, denied := a.SoftDenyFromEvent(event.Event{
+		Kind:      event.ToolResult,
+		ToolName:  "run_command",
+		ToolError: "TOOL_ERROR: tool execution failed: user denied permission",
+	})
+	if !denied || action != "run_command" {
+		t.Errorf("SoftDenyFromEvent(soft-deny) = (%q, %v), want (run_command, true)", action, denied)
+	}
+
+	if action, denied := a.SoftDenyFromEvent(event.Event{
+		Kind:      event.ToolResult,
+		ToolName:  "write_file",
+		ToolError: "TOOL_ERROR: Matches user-configured deny rule.",
+	}); denied || action != "" {
+		t.Errorf("SoftDenyFromEvent(hard deny rule) = (%q, %v), want (\"\", false)", action, denied)
+	}
+
+	if action, denied := a.SoftDenyFromEvent(event.Event{
+		Kind:      event.Text,
+		ToolName:  "run_command",
+		ToolError: "user denied permission",
+	}); denied || action != "" {
+		t.Errorf("SoftDenyFromEvent(non-tool event) = (%q, %v), want (\"\", false)", action, denied)
 	}
 }
 

@@ -136,3 +136,72 @@ func TestClaudeSnapshotIsNotPartiallyReadDuringReplacements(t *testing.T) {
 		t.Fatalf("failed replacement affected the existing snapshot: %v", err)
 	}
 }
+
+func TestClaudeRecorderHandlesFloatResetsAtOvershootAndRejectsMalformedFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claude-usage.json")
+	received := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	input := `{"rate_limits":{"five_hour":{"used_percentage":100.4,"resets_at":1796482800.0},"seven_day":{"used_percentage":14.3,"resets_at":1796817600}}}`
+	if err := RecordClaude(path, "", received, strings.NewReader(input)); err != nil {
+		t.Fatalf("RecordClaude(float resets_at & clamped used) failed: %v", err)
+	}
+	report, err := ReadClaudeDetail(path, "", received)
+	if err != nil || report.State != Available || len(report.Windows) != 2 {
+		t.Fatalf("unexpected report: %+v err=%v", report, err)
+	}
+	checkUsageWindow(t, report.Windows[0], FiveHours, "", 0, "2026-12-05T15:00:00Z")
+	if *report.Windows[1].RemainingPercent != 85.7 {
+		t.Fatalf("seven_day remaining = %.17g, want exact 85.7", *report.Windows[1].RemainingPercent)
+	}
+
+	// After the float resets_at passes, the 5h window must expire rather than falling back to received+5h.
+	expiredReport := ReadClaude(path, "", received.Add(3*time.Hour))
+	if expiredReport.Windows[0].RemainingPercent != nil {
+		t.Fatalf("expected 5h window with float resets_at to expire at 15:00Z: %+v", expiredReport.Windows[0])
+	}
+
+	for _, bad := range []string{
+		`{"rate_limits":{"five_hour":{"used_percentage":25,"resets_at":"not-a-number"}}}`,
+		`{"rate_limits":{"five_hour":{"used_percentage":500,"resets_at":1796482800}}}`,
+		`{"rate_limits":{"five_hour":{"used_percentage":"bad","resets_at":1796482800}}}`,
+	} {
+		if err := RecordClaude(path, "", received.Add(time.Minute), strings.NewReader(bad)); err == nil {
+			t.Errorf("RecordClaude(%s) = nil, want error", bad)
+		}
+	}
+}
+
+func TestClaudeReadReportsCacheErrors(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	t.Run("directory instead of file", func(t *testing.T) {
+		report, err := ReadClaudeDetail(t.TempDir(), "", now)
+		if report.State != Unavailable || report.Reason == nil || *report.Reason != CacheError || err == nil {
+			t.Fatalf("got (%+v, %v), want Unavailable/CacheError", report, err)
+		}
+	})
+
+	cases := []struct {
+		name    string
+		content string
+	}{
+		{"corrupted json", "{not json"},
+		{"wrong version", `{"version":2,"profile":"default","received_at":"2026-12-05T12:00:00Z","windows":[{"period":"5h","used_percentage":10}]}`},
+		{"zero received_at", `{"version":1,"profile":"default","windows":[{"period":"5h","used_percentage":10}]}`},
+		{"unknown period", `{"version":1,"profile":"default","received_at":"2026-12-05T12:00:00Z","windows":[{"period":"1d","used_percentage":10}]}`},
+		{"out of range percentage", `{"version":1,"profile":"default","received_at":"2026-12-05T12:00:00Z","windows":[{"period":"5h","used_percentage":150}]}`},
+		{"empty windows", `{"version":1,"profile":"default","received_at":"2026-12-05T12:00:00Z","windows":[]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "claude-usage.json")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			report, err := ReadClaudeDetail(path, "", now)
+			if report.State != Unavailable || report.Reason == nil || *report.Reason != CacheError || err == nil {
+				t.Fatalf("%s: got (%+v, %v), want Unavailable/CacheError", tc.name, report, err)
+			}
+		})
+	}
+}

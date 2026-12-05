@@ -9,7 +9,7 @@
 | 観点 | 公式 CLI を単体で使う場合 | `subcli` を使う場合 |
 | --- | --- | --- |
 | 非対話実行の呼び出し方 | CLI ごとに書き方が異なる（`claude -p --output-format stream-json ...` / `codex exec --json ...` / `agy --print=... --output-format stream-json ...`） | `subcli run <provider> "<prompt>"` で同じように呼び出せる |
-| 権限の指定 | CLI ごとに異なる（`--permission-mode plan` / `--sandbox read-only` / `--mode plan` + `--settings` など）。`codex exec resume` は `--sandbox` を受け付けない | `--perm read-only\|edit`（既定は `read-only`）に統一し、各 CLI に合った指定方法に変換する |
+| 権限の指定 | CLI ごとに異なる（`--permission-mode plan` / `--sandbox read-only` / `agy` の `--settings` による `permissions.deny` など）。`codex exec resume` は `--sandbox` を受け付けない | `--perm read-only\|edit`（既定は `read-only`）に統一し、各 CLI に合った指定方法に変換する |
 | 出力形式 | `claude`・`codex`・`agy` で JSON イベントの構造が異なる | 共通のイベント形式に正規化し、`--json` を付けるとすべて同じ構造の JSONL を出力する |
 | 失敗の判定 | 終了コードが 0 でも、結果がエラーや終端欠落・soft-deny の場合がある | `claude` の `is_error`、`codex` の `turn.failed`、`agy` の `result.status` 異常・終端欠落・会話 ID 不一致を検出し終了コード 1 を返す。`agy` の soft-deny は stderr に警告を表示する |
 | 複数 CLI での比較 | それぞれ手動で実行し、結果を見比べる | `compare` で並列実行し、結果を横並び（端末幅 100 桁以上）または縦積みで表示する。1 つが失敗しても残りは最後まで実行する |
@@ -42,6 +42,7 @@
 | --- | --- |
 | `subcli doctor` | 各公式 CLI（`claude` / `codex` / `agy`）の検出、バージョン、公式ステータス確認（対応 CLI のみ）、および `docs/COMPLIANCE.md` の規約確認日（30 日以上で警告）を表示します |
 | `subcli status [--json]` | 各プロバイダのサブスクリプションについて、5 時間枠と 7 日枠の使用率・リセットまでの時間を表示します |
+| `subcli status record-claude` | Claude Code の公式 statusline から標準入力で受け取った利用枠をローカルスナップショットへ保存します |
 | `subcli login <provider>` | 対象プロバイダの公式ログインコマンドを TTY/stdio 継承で起動し、終了コードのみを表示します |
 | `subcli open <provider> [-- <extra-args>...]` | 対象プロバイダの対話 TUI を起動します（Unix では `syscall.Exec` でプロセス置換、Windows では stdio 継承で待機）。Git が追跡していないローカルの `.subcli/memory/MEMORY.md` があれば自動で共有メモリを接続します |
 | `subcli memory <subcommand>` | リポジトリルート配下の `.subcli/memory/` でエージェント間共有メモリ（`.gitignore` 対象・チーム非共有）を初期化・追記・同期・インポートします |
@@ -120,7 +121,7 @@ Claude Code のユーザー設定 `~/.claude/settings.json` で、既存の `sta
 }
 ```
 
-`subcli status` には、Claude Code の最初の API 応答後に statusline が受け取った利用枠が `◐` と受信時刻（`MM-DD HH:MM 受信`）付きで表示されます。最初の受信前は `✕` と `取得できません / 未受信`、枠のリセット後は新しい値を受け取るまで `◐`・`USED` `--`（ゲージなし）・`更新待ち` と表示されます。スナップショットは `$XDG_STATE_HOME/subcli/claude-usage.json`（未設定時は `~/.local/state/subcli/claude-usage.json`）に保存されます。 [Claude Code の statusline 仕様](https://code.claude.com/docs/en/statusline#rate-limit-usage)
+`subcli status` には、Claude Code の最初の API 応答後に statusline が受け取った利用枠が `◐` と受信時刻（`MM-DD HH:MM 受信`）付きで表示されます。最初の受信前は `✕` と `取得できません / 未受信`、枠のリセット後は新しい値を受け取るまで `◐`・`USED` `--`（ゲージなし）・`更新待ち` と表示されます。スナップショットは `$XDG_STATE_HOME/subcli/claude-usage.json`（未設定時は `~/.local/state/subcli/claude-usage.json`）に保存されます。上記スクリプトでは statusline の表示を止めないよう `|| :` を付けていますが、`record-claude` や `status` 照会の失敗詳細は `$XDG_STATE_HOME/subcli/subcli.log` に記録されます（`CLAUDE_CONFIG_DIR` を使う場合は絶対パスの指定を推奨します）。 [Claude Code の statusline 仕様](https://code.claude.com/docs/en/statusline#rate-limit-usage)
 
 ## 設定ファイル
 

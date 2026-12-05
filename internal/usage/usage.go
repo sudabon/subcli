@@ -2,7 +2,10 @@
 package usage
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
 	"time"
 )
 
@@ -66,6 +69,78 @@ func Unobserved(source string, state State, reason Reason) Report {
 func Observed(source string, windows []Window, at time.Time) Report {
 	at = at.UTC()
 	return Report{Source: source, State: Available, ObservedAt: &at, Windows: windows}
+}
+
+func Expired(source string, windows []Window, at time.Time) Report {
+	at = at.UTC()
+	reason := SnapshotExpired
+	return Report{Source: source, State: Waiting, ObservedAt: &at, Reason: &reason, Windows: windows}
+}
+
+type metricState int
+
+const (
+	metricMissing metricState = iota
+	metricValid
+	metricInvalid
+)
+
+// decodeMetric parses a JSON numeric metric in [0, max], clamping small
+// overshoots (up to 5% of max) into [0, max] while distinguishing missing/null
+// fields from malformed or wildly out-of-range values.
+func decodeMetric(raw json.RawMessage, max float64) (float64, metricState) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, metricMissing
+	}
+	var value float64
+	if err := json.Unmarshal(trimmed, &value); err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, metricInvalid
+	}
+	tol := max * 0.05
+	if value < -tol || value > max+tol {
+		return 0, metricInvalid
+	}
+	if value < 0 {
+		return 0, metricValid
+	}
+	if value > max {
+		return max, metricValid
+	}
+	return value, metricValid
+}
+
+func roundPercent(v float64) float64 {
+	r := math.Round(v*100) / 100
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
+// decodeEpochTime parses a JSON Unix epoch timestamp (integer or float seconds).
+// Missing, null, or non-positive values represent an unset reset time.
+func decodeEpochTime(raw json.RawMessage) (*time.Time, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var seconds float64
+	if err := json.Unmarshal(trimmed, &seconds); err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return nil, fmt.Errorf("invalid resets_at value: %s", string(trimmed))
+	}
+	if seconds <= 0 {
+		return nil, nil
+	}
+	sec, frac := math.Modf(seconds)
+	if sec > float64(math.MaxInt64/2) {
+		return nil, fmt.Errorf("resets_at out of range: %v", seconds)
+	}
+	t := time.Unix(int64(sec), int64(math.Round(frac*1e9))).UTC()
+	if t.Year() < 1 || t.Year() > 9999 {
+		return nil, fmt.Errorf("resets_at year out of range: %d", t.Year())
+	}
+	return &t, nil
 }
 
 // decodeNumber distinguishes JSON null and missing values from an actual zero.

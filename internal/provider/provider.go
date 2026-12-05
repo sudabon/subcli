@@ -88,6 +88,19 @@ type SoftDenyActionExtractor interface {
 	ExtractSoftDenyAction(stderrLine string) string
 }
 
+// SoftDenyEventDetector is an optional interface implemented by providers that
+// can detect soft-deny outcomes from normalized stdout events (for example,
+// tool error steps when stderr notices are omitted or reworded).
+type SoftDenyEventDetector interface {
+	SoftDenyFromEvent(ev event.Event) (action string, denied bool)
+}
+
+// HeadlessEnvProvider is an optional interface implemented by providers that
+// apply stricter environment sanitization for headless execution and preflight checks.
+type HeadlessEnvProvider interface {
+	HeadlessChildEnv(base []string, auth AuthMode) []string
+}
+
 // MemoryContext carries repository-local shared memory paths and bounded inline
 // instructions prepared by subcli before launching an interactive session.
 type MemoryContext struct {
@@ -121,9 +134,7 @@ func InteractiveArgs(p Provider, auth AuthMode, extra []string) ([]string, error
 
 // HeadlessChildEnv builds the environment for headless execution and its preflight checks.
 func HeadlessChildEnv(p Provider, base []string, auth AuthMode) []string {
-	if adapter, ok := p.(interface {
-		HeadlessChildEnv([]string, AuthMode) []string
-	}); ok {
+	if adapter, ok := p.(HeadlessEnvProvider); ok {
 		return adapter.HeadlessChildEnv(base, auth)
 	}
 	return p.ChildEnv(base, auth)

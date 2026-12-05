@@ -578,4 +578,87 @@ func TestRunner_AgySoftDenyDetectionAnd64KBOverflow(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("detects stderr soft-deny notice without trailing newline via Finish", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "agy-no-newline")
+		content := `#!/bin/sh
+printf 'jetski: no output produced — a tool required the "write_file" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+printf '{"event":"init","conversation_id":"conv-nonl"}\n'
+printf '{"event":"result","result":{"conversation_id":"conv-nonl","status":"SUCCESS","response":"ok"}}\n'
+`
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  script,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t),
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("Run(no newline) = (%+v, %v), want exit 0", res, err)
+		}
+		if res.SoftDenyCount != 1 || len(res.SoftDenyActions) != 1 || res.SoftDenyActions[0] != "write_file" {
+			t.Errorf("SoftDeny = (%d, %q), want (1, [write_file])", res.SoftDenyCount, res.SoftDenyActions)
+		}
+	})
+
+	t.Run("detects soft-deny from stdout step_update when stderr notice is absent and avoids double-counting", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "agy-step-softdeny")
+		content := `#!/bin/sh
+if [ "${WITH_STDERR:-0}" = "1" ]; then
+  printf 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n' >&2
+fi
+printf '{"event":"init","conversation_id":"conv-step"}\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"conv-step","step_index":1,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","error":{"type":"TOOL_ERROR","message":"user denied permission"}}}}\n'
+printf '{"event":"result","result":{"conversation_id":"conv-step","status":"SUCCESS","response":"continued"}}\n'
+`
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Stdout-only fallback
+		res, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  script,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t),
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("Run(stdout fallback) = (%+v, %v), want exit 0", res, err)
+		}
+		if res.SoftDenyCount != 1 || len(res.SoftDenyActions) != 1 || res.SoftDenyActions[0] != "run_command" {
+			t.Errorf("stdout fallback SoftDeny = (%d, %q), want (1, [run_command])", res.SoftDenyCount, res.SoftDenyActions)
+		}
+
+		// Both stdout and stderr: count stays 1 (not double-counted) and stderr permission category is kept.
+		resBoth, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  script,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t, "WITH_STDERR=1"),
+		})
+		if err != nil || resBoth.ExitCode != 0 {
+			t.Fatalf("Run(both) = (%+v, %v), want exit 0", resBoth, err)
+		}
+		if resBoth.SoftDenyCount != 1 || len(resBoth.SoftDenyActions) != 1 || resBoth.SoftDenyActions[0] != "command" {
+			t.Errorf("both SoftDeny = (%d, %q), want (1, [command])", resBoth.SoftDenyCount, resBoth.SoftDenyActions)
+		}
+	})
+
+	t.Run("rejects mismatched Request.Auth and Options.Auth", func(t *testing.T) {
+		_, err := runner.Run(context.Background(), runner.Options{
+			BinPath:  fakeBin,
+			Provider: agy.New(""),
+			Request:  provider.RunRequest{Prompt: "hi", Perm: provider.PermReadOnly, Auth: provider.AuthAPIKey},
+			Auth:     provider.AuthSubscription,
+			BaseEnv:  fakeEnv(t),
+		})
+		if err == nil || !strings.Contains(err.Error(), "auth mode mismatch") {
+			t.Fatalf("expected auth mode mismatch error, got %v", err)
+		}
+	})
 }

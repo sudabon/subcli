@@ -15,6 +15,7 @@ import (
 	"github.com/sudabon/subcli/internal/event"
 	"github.com/sudabon/subcli/internal/provider"
 	"github.com/sudabon/subcli/internal/render"
+	"github.com/sudabon/subcli/internal/runner"
 	"github.com/sudabon/subcli/internal/session"
 )
 
@@ -154,6 +155,112 @@ func TestRunCmd_InvalidPermAndPolicyCheck(t *testing.T) {
 		}
 		if lookedUp {
 			t.Fatalf("LookPath must not be called when --perm is invalid")
+		}
+	})
+
+	t.Run("run rejects policy-denied auth before launching child", func(t *testing.T) {
+		lookedUp := false
+		var stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Claude.Auth = provider.AuthMode("unrecognized")
+			return cfg, nil
+		}
+		deps.LookPath = func(file string) (string, error) {
+			lookedUp = true
+			return "/usr/bin/" + file, nil
+		}
+		deps.Stdout = &bytes.Buffer{}
+		deps.Stderr = &stderr
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"run", "claude", "--no-store", "hello"})
+		err := cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != 1 || !exitErr.Silent {
+			t.Fatalf("expected silent ExitError code 1, got %v", err)
+		}
+		if lookedUp {
+			t.Fatalf("LookPath must not be called when policy denies run")
+		}
+		if !strings.Contains(stderr.String(), "拒否されました") || !strings.Contains(stderr.String(), "参照 URL:") {
+			t.Errorf("expected policy denial details on stderr, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("resume rejects policy-denied auth before launching child", func(t *testing.T) {
+		lookedUp := false
+		var stderr bytes.Buffer
+		deps := testDeps(t)
+		st, err := deps.OpenStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, err := st.Create(context.Background(), session.Record{
+			Provider:          "claude",
+			ProviderSessionID: "sess-denied-1",
+			Cwd:               t.TempDir(),
+			CreatedAt:         deps.Now(),
+			LastRunAt:         deps.Now(),
+		})
+		_ = st.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps.LoadConfig = func() (config.Config, error) {
+			cfg := config.Default()
+			cfg.Providers.Claude.Auth = provider.AuthMode("unrecognized")
+			return cfg, nil
+		}
+		deps.LookPath = func(file string) (string, error) {
+			lookedUp = true
+			return "/usr/bin/" + file, nil
+		}
+		deps.Stdout = &bytes.Buffer{}
+		deps.Stderr = &stderr
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"resume", rec.ID, "continue"})
+		err = cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != 1 || !exitErr.Silent {
+			t.Fatalf("expected silent ExitError code 1, got %v", err)
+		}
+		if lookedUp {
+			t.Fatalf("LookPath must not be called when policy denies resume")
+		}
+		if !strings.Contains(stderr.String(), "拒否されました") || !strings.Contains(stderr.String(), "参照 URL:") {
+			t.Errorf("expected policy denial details on stderr, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("run execution timeout reports timeout message and non-zero silent exit", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		deps := testDeps(t)
+		deps.Environ = func() []string {
+			env := provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_MODE", "sleep")
+			return provider.SetEnv(env, "FAKE_CLI_SLEEP_SEC", "5")
+		}
+		deps.Stdout = &stdout
+		deps.Stderr = &stderr
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"run", "claude", "--no-store", "--timeout", "150ms", "hello"})
+		err := cmd.Execute()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code == 0 || !exitErr.Silent {
+			t.Fatalf("expected non-zero silent ExitError on timeout, got %v (stderr=%s)", err, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "タイムアウトしました") {
+			t.Errorf("expected timeout message on stderr, got:\n%s", stderr.String())
+		}
+
+		// Verify finalizeHeadlessExit defaults to exit code 124 when timed-out child exited 0.
+		stderr.Reset()
+		err = finalizeHeadlessExit(&deps, "claude", runner.Result{Started: true, TimedOut: true, ExitCode: 0}, context.DeadlineExceeded)
+		if !errors.As(err, &exitErr) || exitErr.Code != 124 || !exitErr.Silent {
+			t.Fatalf("expected silent ExitError code 124 for TimedOut with ExitCode 0, got %v", err)
+		}
+		if !strings.Contains(stderr.String(), "タイムアウトしました") {
+			t.Errorf("expected timeout message on stderr, got:\n%s", stderr.String())
 		}
 	})
 
@@ -895,7 +1002,7 @@ func TestAgySoftDenyWarnings_RunAndResume(t *testing.T) {
 		wantActions string
 		json        bool
 	}{
-		{name: "run tty soft_deny", mode: "soft_deny", actions: "command,write_file", wantActions: "操作: command, write_file", json: false},
+		{name: "run text soft_deny", mode: "soft_deny", actions: "command,write_file", wantActions: "操作: command, write_file", json: false},
 		{name: "run json soft_deny_overflow", mode: "soft_deny_overflow", wantActions: "操作: command", json: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

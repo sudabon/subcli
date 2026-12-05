@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,19 @@ var headlessEnvOverrides = []string{
 	"AGY_ACCOUNT",
 	"AGY_BUSINESS_PAYGO_TIER",
 }
+
+var softDenyActionPattern = regexp.MustCompile(`(?i)required the "([^"]*)" permission`)
+
+var (
+	_ provider.Provider                = (*Adapter)(nil)
+	_ provider.HeadlessVersionChecker  = (*Adapter)(nil)
+	_ provider.TerminalResultValidator = (*Adapter)(nil)
+	_ provider.SoftDenyDetector        = (*Adapter)(nil)
+	_ provider.SoftDenyActionExtractor = (*Adapter)(nil)
+	_ provider.SoftDenyEventDetector   = (*Adapter)(nil)
+	_ provider.HeadlessEnvProvider     = (*Adapter)(nil)
+	_ provider.MemoryAdapter           = (*Adapter)(nil)
+)
 
 // Adapter implements provider.Provider for the official Antigravity CLI.
 type Adapter struct {
@@ -231,24 +245,32 @@ func (a *Adapter) ExtractSoftDenyAction(stderrLine string) string {
 	if !a.IsSoftDenyNotice(stderrLine) {
 		return ""
 	}
-	const prefix = `required the "`
-	const suffix = `" permission`
-	lower := strings.ToLower(stderrLine)
-	start := strings.Index(lower, prefix)
-	if start < 0 {
+	match := softDenyActionPattern.FindStringSubmatch(stderrLine)
+	if len(match) < 2 {
 		return ""
 	}
-	valueStart := start + len(prefix)
-	restLower := lower[valueStart:]
-	end := strings.Index(restLower, suffix)
-	if end <= 0 {
-		return ""
-	}
-	action := strings.TrimSpace(stderrLine[valueStart : valueStart+end])
+	action := strings.TrimSpace(match[1])
 	if !isSafeSoftDenyAction(action) {
 		return ""
 	}
 	return action
+}
+
+// SoftDenyFromEvent detects headless soft-deny outcomes from normalized tool
+// error events (e.g. step_update with "user denied permission") as a fallback
+// when stderr notices are absent or reworded.
+func (a *Adapter) SoftDenyFromEvent(ev event.Event) (string, bool) {
+	if ev.Kind != event.ToolResult || ev.ToolError == "" {
+		return "", false
+	}
+	if !strings.Contains(strings.ToLower(ev.ToolError), "user denied permission") {
+		return "", false
+	}
+	action := strings.TrimSpace(ev.ToolName)
+	if !isSafeSoftDenyAction(action) {
+		action = ""
+	}
+	return action, true
 }
 
 func isSafeSoftDenyAction(action string) bool {
@@ -280,8 +302,8 @@ func (a *Adapter) InteractiveArgv(extra []string) []string {
 	return out
 }
 
-// InteractiveAuthArgs pins API-key sessions to the Gemini backend and checks
-// subscription settings for permission bypasses.
+// InteractiveAuthArgs pins API-key sessions to the Gemini backend and rejects
+// subscription --settings overrides that set toolPermission=always-proceed.
 func (a *Adapter) InteractiveAuthArgs(auth provider.AuthMode, extra []string) ([]string, error) {
 	switch auth {
 	case provider.AuthAPIKey:
@@ -361,6 +383,8 @@ func (a *Adapter) InteractiveMemoryEnv(env []string, _ provider.MemoryContext) [
 }
 
 type headlessSettings struct {
+	// ModelProvider MUST NOT use omitempty: in subscription mode an explicit ""
+	// overrides any user-saved "modelProvider":"gemini" back to the default backend.
 	ModelProvider           string               `json:"modelProvider"`
 	ToolPermission          string               `json:"toolPermission"`
 	AllowNonWorkspaceAccess bool                 `json:"allowNonWorkspaceAccess"`

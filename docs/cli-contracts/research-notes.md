@@ -44,10 +44,10 @@ modelProvider is set to "gemini" in settings.json, but the GEMINI_API_KEY enviro
 - `GEMINI_API_KEY` が未設定の場合、サブスクリプション認証へ暗黙フォールバックせず即座にエラー終了する（意図しないサブスク消費が起きない）。
 - `--settings` は「for this session only, never saved」であり、ユーザーの `settings.json` を変更しない。
 
-### `testdata/agy/*.ndjson` 採取状況（Phase 4 への移管）
+### `testdata/agy/*.ndjson` 採取状況（Phase 0 時点の記録）
 
-- 本調査時点のローカル環境では `GEMINI_API_KEY` が未設定であったため、API キーモードによる `agy -p --output-format stream-json` の実機 fixture（`testdata/agy/{success,tool_use,error}.ndjson`）の採取は **`phase4-agy-api-key-mode` 着手時（API キー用意後）へ移管**する方針とした。
-- 規約方針（`docs/COMPLIANCE.md` §3）に従い、サブスクリプション認証による `agy -p` の実行・採取は行っていない。
+- Phase 0 調査時点のローカル環境では `GEMINI_API_KEY` が未設定であったため、API キーモードによる `agy -p --output-format stream-json` の実機 fixture（`testdata/agy/{success,tool_use,error}.ndjson`）の採取は一旦 **`phase4-agy-api-key-mode` 着手時へ移管**する方針とした。
+- 当時の規約方針（2026-12-01 改定前の `docs/COMPLIANCE.md` §3）に従い、Phase 0 時点ではサブスクリプション認証による `agy -p` の実行・採取は行わなかった（その後の 2026-12-01 改定規約・FAQ 確認を受け、[§4.5 fixture 採取](#45-fixture-採取task-15) でサブスクリプション認証にて採取・無害化済み）。
 - Phase 4 着手時の採取コマンド例（`GEMINI_API_KEY` を設定したシェルで実行、`~/.gemini/antigravity-cli/settings.json` は変更不要）:
   ```bash
   agy --settings '{"modelProvider":"gemini"}' -p "Reply with exactly: hello" --output-format stream-json > testdata/agy/success.ndjson

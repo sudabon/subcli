@@ -72,28 +72,39 @@ func RecordClaude(path, profileDir string, received time.Time, input io.Reader) 
 		return errors.New("Claude の statusline 入力を読み取れません。入力サイズの上限は 1 MiB です")
 	}
 	var payload *struct {
-		RateLimits struct {
-			FiveHour statuslineLimit `json:"five_hour"`
-			SevenDay statuslineLimit `json:"seven_day"`
+		RateLimits *struct {
+			FiveHour *statuslineLimit `json:"five_hour"`
+			SevenDay *statuslineLimit `json:"seven_day"`
 		} `json:"rate_limits"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
 		return errors.New("Claude の statusline 入力に JSON オブジェクトが必要です")
+	}
+	if payload.RateLimits == nil {
+		return nil
 	}
 
 	rates := payload.RateLimits
 	var windows []claudeWindow
 	for _, entry := range []struct {
 		period Period
-		limit  statuslineLimit
+		limit  *statuslineLimit
 	}{{FiveHours, rates.FiveHour}, {Week, rates.SevenDay}} {
-		used, ok := decodeNumber(entry.limit.UsedPercent, 100)
-		if !ok {
+		if entry.limit == nil {
 			continue
 		}
-		var seconds int64
-		_ = json.Unmarshal(entry.limit.ResetsAt, &seconds)
-		windows = append(windows, claudeWindow{Period: entry.period, UsedPercentage: &used, ResetsAt: epochTime(seconds)})
+		used, state := decodeMetric(entry.limit.UsedPercent, 100)
+		switch state {
+		case metricMissing:
+			continue
+		case metricInvalid:
+			return fmt.Errorf("Claude の statusline 入力の %s 使用率が不正です", entry.period)
+		}
+		resetsAt, err := decodeEpochTime(entry.limit.ResetsAt)
+		if err != nil {
+			return fmt.Errorf("Claude の statusline 入力の %s リセット時刻が不正です", entry.period)
+		}
+		windows = append(windows, claudeWindow{Period: entry.period, UsedPercentage: &used, ResetsAt: resetsAt})
 	}
 	if len(windows) == 0 {
 		return nil
@@ -133,47 +144,63 @@ func storeClaude(path string, snapshot claudeSnapshot) error {
 }
 
 func ReadClaude(path, profileDir string, now time.Time) Report {
-	report, reason := readClaudeSnapshot(path, profileDir, now)
+	report, _ := ReadClaudeDetail(path, profileDir, now)
+	return report
+}
+
+// ReadClaudeDetail reads the cached Claude snapshot and returns any underlying
+// cache/decode error for diagnostic logging alongside the normalized Report.
+func ReadClaudeDetail(path, profileDir string, now time.Time) (Report, error) {
+	report, reason, err := readClaudeSnapshot(path, profileDir, now)
 	switch reason {
 	case NoSnapshot:
-		return Unobserved(ClaudeStatusline, Waiting, reason)
+		return Unobserved(ClaudeStatusline, Waiting, reason), nil
 	case CacheError:
-		return Unobserved(ClaudeStatusline, Unavailable, reason)
+		return Unobserved(ClaudeStatusline, Unavailable, reason), err
 	default:
-		return report
+		return report, nil
 	}
 }
 
-func readClaudeSnapshot(path, profileDir string, now time.Time) (Report, Reason) {
+func readClaudeSnapshot(path, profileDir string, now time.Time) (Report, Reason, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Report{}, NoSnapshot
+		return Report{}, NoSnapshot, nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return Report{}, CacheError
+	if err != nil {
+		return Report{}, CacheError, err
+	}
+	if !info.Mode().IsRegular() {
+		return Report{}, CacheError, fmt.Errorf("claude snapshot %q is not a regular file", path)
 	}
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Report{}, NoSnapshot
+		return Report{}, NoSnapshot, nil
 	}
 	if err != nil {
-		return Report{}, CacheError
+		return Report{}, CacheError, err
 	}
 	raw, err := readBounded(file)
 	closeErr := file.Close()
-	if err != nil || closeErr != nil {
-		return Report{}, CacheError
+	if err != nil {
+		return Report{}, CacheError, err
+	}
+	if closeErr != nil {
+		return Report{}, CacheError, closeErr
 	}
 	var snapshot claudeSnapshot
-	if err := json.Unmarshal(raw, &snapshot); err != nil || snapshot.Version != snapshotVersion || snapshot.ReceivedAt.IsZero() {
-		return Report{}, CacheError
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return Report{}, CacheError, fmt.Errorf("claude snapshot decode: %w", err)
+	}
+	if snapshot.Version != snapshotVersion || snapshot.ReceivedAt.IsZero() {
+		return Report{}, CacheError, fmt.Errorf("claude snapshot invalid metadata (version=%d)", snapshot.Version)
 	}
 	profile, err := claudeProfileID(profileDir)
 	if err != nil {
-		return Report{}, CacheError
+		return Report{}, CacheError, err
 	}
 	if snapshot.Profile != profile {
-		return Report{}, NoSnapshot
+		return Report{}, NoSnapshot, nil
 	}
 	windows := make([]Window, 0, len(snapshot.Windows))
 	var hasCurrent bool
@@ -185,10 +212,10 @@ func readClaudeSnapshot(path, profileDir string, now time.Time) (Report, Reason)
 		case Week:
 			length = 7 * 24 * time.Hour
 		default:
-			return Report{}, CacheError
+			return Report{}, CacheError, fmt.Errorf("claude snapshot unknown period %q", saved.Period)
 		}
 		if saved.UsedPercentage == nil || !inRange(*saved.UsedPercentage, 100) {
-			return Report{}, CacheError
+			return Report{}, CacheError, fmt.Errorf("claude snapshot out-of-range used_percentage for %s", saved.Period)
 		}
 		window := Window{Period: saved.Period}
 		expiry := snapshot.ReceivedAt.Add(length)
@@ -198,20 +225,17 @@ func readClaudeSnapshot(path, profileDir string, now time.Time) (Report, Reason)
 			window.ResetsAt = &reset
 		}
 		if now.Before(expiry) {
-			remaining := 100 - *saved.UsedPercentage
+			remaining := roundPercent(100 - *saved.UsedPercentage)
 			window.RemainingPercent = &remaining
 			hasCurrent = true
 		}
 		windows = append(windows, window)
 	}
 	if len(windows) == 0 {
-		return Report{}, CacheError
+		return Report{}, CacheError, errors.New("claude snapshot contains no windows")
 	}
-	report := Observed(ClaudeStatusline, windows, snapshot.ReceivedAt)
 	if !hasCurrent {
-		reason := SnapshotExpired
-		report.State = Waiting
-		report.Reason = &reason
+		return Expired(ClaudeStatusline, windows, snapshot.ReceivedAt), "", nil
 	}
-	return report, ""
+	return Observed(ClaudeStatusline, windows, snapshot.ReceivedAt), "", nil
 }

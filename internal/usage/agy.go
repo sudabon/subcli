@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -12,29 +14,29 @@ import (
 )
 
 // Agy reads the official CLI's usage data after checking for the dedicated subcommand.
-func Agy(ctx context.Context, path string, env []string) ([]Window, Reason) {
+func Agy(ctx context.Context, path string, env []string) ([]Window, Reason, error) {
 	ctx, cancel := context.WithTimeout(ctx, agyProbeTimeout)
 	defer cancel()
 	env = provider.SetEnv(env, "CI", "true")
 
-	help, helpStderr, reason := captureAgy(ctx, path, env, "--help")
+	help, helpStderr, reason, err := captureAgy(ctx, path, env, "--help")
 	if reason != "" {
-		return nil, reason
+		return nil, reason, err
 	}
 	if !supportsAgyUsage(help) && !supportsAgyUsage(helpStderr) {
-		return nil, UnsupportedCLI
+		return nil, UnsupportedCLI, errors.New("agy usage --help does not advertise usage --json")
 	}
-	data, _, reason := captureAgy(ctx, path, env, "--json")
+	data, _, reason, err := captureAgy(ctx, path, env, "--json")
 	if reason != "" {
-		return nil, reason
+		return nil, reason, err
 	}
 	return parseAgy(data)
 }
 
-func captureAgy(ctx context.Context, path string, env []string, option string) (stdoutData, stderrData []byte, reason Reason) {
+func captureAgy(ctx context.Context, path string, env []string, option string) (stdoutData, stderrData []byte, reason Reason, err error) {
 	cmd, err := childcmd.CommandContext(ctx, path, "usage", option)
 	if err != nil {
-		return nil, nil, processFailure(ctx, err, nil)
+		return nil, nil, processFailure(ctx, err, nil), err
 	}
 	cmd.Env = env
 	cmd.WaitDelay = pipeWait
@@ -42,15 +44,19 @@ func captureAgy(ctx context.Context, path string, env []string, option string) (
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		reason := processFailure(ctx, err, stderr.data)
+		diag := stderr.data
 		if reason == RequestFailed {
 			reason = processFailure(ctx, err, stdout.data)
+			if len(diag) == 0 {
+				diag = stdout.data
+			}
 		}
-		return nil, nil, reason
+		return nil, nil, reason, detailError(err, nil, diag)
 	}
 	if stdout.overflow {
-		return nil, nil, InvalidResponse
+		return nil, nil, InvalidResponse, errors.New("agy usage output exceeded size limit")
 	}
-	return stdout.data, stderr.data, ""
+	return stdout.data, stderr.data, "", nil
 }
 
 func supportsAgyUsage(help []byte) bool {
@@ -74,9 +80,11 @@ type agyBucket struct {
 	ResetTime         string          `json:"reset_time"`
 }
 
-func parseAgy(raw []byte) ([]Window, Reason) {
+func parseAgy(raw []byte) ([]Window, Reason, error) {
 	var result struct {
 		Status  string `json:"status"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
 		Command struct {
 			Name string `json:"name"`
 			Data struct {
@@ -86,8 +94,21 @@ func parseAgy(raw []byte) ([]Window, Reason) {
 			} `json:"data"`
 		} `json:"command"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil || result.Status != "SUCCESS" || result.Command.Name != "usage" {
-		return nil, InvalidResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, InvalidResponse, fmt.Errorf("agy usage json decode: %w", err)
+	}
+	if result.Status != "SUCCESS" {
+		diag := strings.TrimSpace(strings.TrimSpace(result.Error) + " " + strings.TrimSpace(result.Message))
+		if diag != "" {
+			if classified := processFailure(context.Background(), nil, []byte(diag)); classified == LoginRequired || classified == UnsupportedCLI {
+				return nil, classified, fmt.Errorf("agy usage status=%q: %s", result.Status, diag)
+			}
+			return nil, InvalidResponse, fmt.Errorf("agy usage status=%q: %s", result.Status, diag)
+		}
+		return nil, InvalidResponse, fmt.Errorf("agy usage status=%q", result.Status)
+	}
+	if result.Command.Name != "usage" {
+		return nil, InvalidResponse, fmt.Errorf("agy usage unexpected command name %q", result.Command.Name)
 	}
 
 	type bucketKey struct {
@@ -110,12 +131,12 @@ func parseAgy(raw []byte) ([]Window, Reason) {
 			default:
 				continue
 			}
-			fraction, valid := decodeNumber(bucket.RemainingFraction, 1)
-			if !valid {
-				continue
+			fraction, state := decodeMetric(bucket.RemainingFraction, 1)
+			if state != metricValid {
+				return nil, InvalidResponse, fmt.Errorf("agy invalid remaining_fraction for %s/%s: %s", name, period, strings.TrimSpace(string(bucket.RemainingFraction)))
 			}
 			key := bucketKey{group: name, period: period}
-			remaining := 100 * fraction
+			remaining := roundPercent(100 * fraction)
 			if previous, ok := buckets[key]; ok && *previous.RemainingPercent <= remaining {
 				continue
 			}
@@ -138,7 +159,7 @@ func parseAgy(raw []byte) ([]Window, Reason) {
 		}
 	}
 	if len(windows) == 0 {
-		return nil, InvalidResponse
+		return nil, InvalidResponse, errors.New("agy usage response contained no supported buckets")
 	}
-	return windows, ""
+	return windows, "", nil
 }

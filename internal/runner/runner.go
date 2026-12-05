@@ -64,7 +64,12 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	req := opts.Request
-	req.Auth = opts.Auth
+	if req.Auth != "" && opts.Auth != "" && req.Auth != opts.Auth {
+		return Result{ExitCode: 1}, fmt.Errorf("runner: auth mode mismatch (request=%q, options=%q)", req.Auth, opts.Auth)
+	}
+	if opts.Auth != "" {
+		req.Auth = opts.Auth
+	}
 	argv, err := opts.Provider.HeadlessArgv(req)
 	if err != nil {
 		return Result{ExitCode: 1}, err
@@ -101,6 +106,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if extractor, ok := opts.Provider.(provider.SoftDenyActionExtractor); ok {
 		softDenyActionExtractor = extractor.ExtractSoftDenyAction
 	}
+	var softDenyEventDetector provider.SoftDenyEventDetector
+	if evDetector, ok := opts.Provider.(provider.SoftDenyEventDetector); ok {
+		softDenyEventDetector = evDetector
+	}
 	stderrMon := newStderrMonitor(stderrBuf, softDenyMatcher, softDenyActionExtractor)
 
 	// exec.CommandContext is anchored on an internal context so our watcher controls
@@ -116,7 +125,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if opts.Provider.ID() == "codex" && opts.Request.Prompt == "-" {
 		cmd.Stdin = strings.NewReader(opts.Request.Prompt)
 	}
-	cmd.Env = provider.HeadlessChildEnv(opts.Provider, baseEnv, opts.Auth)
+	cmd.Env = provider.HeadlessChildEnv(opts.Provider, baseEnv, req.Auth)
 	if opts.Request.Cwd != "" {
 		cmd.Dir = opts.Request.Cwd
 	}
@@ -149,6 +158,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	terminalFailure := false
 	completedSeen := false
 	terminalSessionID := ""
+	eventSoftDenyCount := 0
+	var eventSoftDenyActions []string
+	var eventSeenActions map[string]struct{}
 	reader := bufio.NewReader(stdoutPipe)
 	for {
 		line, readErr := reader.ReadBytes('\n')
@@ -176,6 +188,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 						completedSeen = true
 						terminalSessionID = strings.TrimSpace(ev.SessionID)
 					}
+					if softDenyEventDetector != nil {
+						if action, denied := softDenyEventDetector.SoftDenyFromEvent(ev); denied {
+							eventSoftDenyCount++
+							if action != "" && len(eventSoftDenyActions) < maxSoftDenyActions {
+								if eventSeenActions == nil {
+									eventSeenActions = make(map[string]struct{})
+								}
+								if _, exists := eventSeenActions[action]; !exists {
+									eventSeenActions[action] = struct{}{}
+									eventSoftDenyActions = append(eventSoftDenyActions, action)
+								}
+							}
+						}
+					}
 					if opts.OnEvent != nil {
 						opts.OnEvent(ev)
 					}
@@ -196,14 +222,23 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	<-watcherDone
 	stderrMon.Finish()
 
+	softDenyCount := stderrMon.SoftDenyCount()
+	softDenyActions := stderrMon.SoftDenyActions()
+	if eventSoftDenyCount > softDenyCount {
+		softDenyCount = eventSoftDenyCount
+	}
+	if len(softDenyActions) == 0 && len(eventSoftDenyActions) > 0 {
+		softDenyActions = eventSoftDenyActions
+	}
+
 	ctxErr := ctx.Err()
 	res := Result{
 		Started:           true,
 		ExitCode:          ExitCodeFromError(waitErr),
 		Stderr:            stderrBuf.String(),
 		StderrTruncated:   stderrBuf.Truncated(),
-		SoftDenyCount:     stderrMon.SoftDenyCount(),
-		SoftDenyActions:   stderrMon.SoftDenyActions(),
+		SoftDenyCount:     softDenyCount,
+		SoftDenyActions:   softDenyActions,
 		TerminalSessionID: terminalSessionID,
 		TimedOut:          errors.Is(ctxErr, context.DeadlineExceeded),
 		Canceled:          errors.Is(ctxErr, context.Canceled),

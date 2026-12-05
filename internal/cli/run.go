@@ -203,7 +203,7 @@ func executeHeadless(
 			output.check(renderer.Render(ev))
 		},
 	})
-	if res.TerminalSessionID != "" {
+	if res.TerminalSessionID != "" && (requireTerminal || providerSessionID == "") {
 		providerSessionID = res.TerminalSessionID
 	}
 	output.check(renderer.Flush())

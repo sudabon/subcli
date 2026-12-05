@@ -14,6 +14,7 @@
 | 機能 / コマンド | 説明 | `claude` (Claude Pro/Max 等) | `codex` (ChatGPT Plus/Pro 等) | `agy` (Google AI Pro/Ultra) |
 | --- | --- | :---: | :---: | :---: |
 | `doctor` | 公式 CLI の検出・バージョン・ログイン状態・規約確認日の診断 | ✅ | ✅ | ✅ |
+| `status` | 各プロバイダのサブスクリプション利用枠（5 時間枠 / 7 日枠）の表示・JSON 出力 | ✅ ※2 | ✅ | ✅ |
 | `login` | 各公式 CLI の正規ログイン画面を起動 | ✅ | ✅ | ✅ |
 | `open` | 各公式 CLI の対話 TUI を起動（Unix はプロセス置換・`.subcli/memory` 自動連携） | ✅ | ✅ | ✅ |
 | `memory` | リポジトリローカル共有メモリ（`.subcli/memory`、`.gitignore` 対象）の管理 | ✅ | ✅ | ✅ |
@@ -24,6 +25,7 @@
 | `chain` | 前段の出力を次段の入力へ渡す 2〜3 段の直列連携 | ✅ | ✅ | ✅ ※1 |
 
 - **※1**: `agy` のヘッドレス実行（`run` / `resume` / `compare` / `chain`）は `auth = "subscription"` / `auth = "api_key"` の双方に対応しており、公式 `agy` CLI **`1.5.20` 以上**が必要です。詳細は [§3.4.1 `agy` のヘッドレス実行に関する仕様と注意点](#341-agy-のヘッドレス実行に関する仕様と注意点) を参照してください。
+- **※2**: `claude` の利用枠表示は公式 CLI を直接照会せず、公式 statusline から `subcli status record-claude` でローカル保存した値を表示します。`auth = "api_key"` のプロバイダは対象外（`not_applicable`）として表示されます。詳細は [§3.9 `subcli status`](#39-subcli-status--サブスクリプション利用枠の確認) を参照してください。
 
 ---
 
@@ -104,7 +106,7 @@ subcli open claude -- --model sonnet
 subcli open codex -- -m o3
 ```
 
-> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。一方、`open` は公式 CLI を直接起動する薄いランチャーであり、`run` / `resume` / `compare` / `chain` 向けのヘッドレス安全策（バージョン確認、`--perm` による `read-only` 強制、soft-deny 検知、接続先・認証経路系環境変数の除去）は適用されません（3 プロバイダ共通）。
+> `open` は、`--dangerously-skip-permissions`、`bypassPermissions`、`danger-full-access` などの権限確認バイパス系フラグを拒否します。`open agy` のサブスクモードでは、`--settings` の `toolPermission: "always-proceed"` も拒否します。一方、`open` は公式 CLI を直接起動する薄いランチャーであり、`run` / `resume` / `compare` / `chain` 向けのヘッドレス安全策（バージョン確認、`--perm` による権限制御（既定 `read-only`）、soft-deny 検知、接続先・認証経路系環境変数の除去）は適用されません（3 プロバイダ共通）。
 
 ---
 
@@ -203,7 +205,7 @@ subcli run claude --no-store "Go の context.WithTimeout の使い方を簡潔�
 
 - **最低対応バージョン（`1.5.20` 以上）**: `run` / `resume` / `compare` / `chain` で `agy` を使用する場合、実際に起動する解決済み `agy` バイナリの `--version` を時間上限付きで事前確認します。`1.5.20` 未満・バージョン判定不能・確認失敗の場合は、他のプロバイダ（`claude` / `codex`）も含めて依頼を開始せずにエラー終了します。
 - **`read-only` / `edit` の権限制御と拒否時の扱い**:
-  - `--perm read-only`（既定）では `--mode plan`・`--disable-slash-commands` に加え、呼び出し単位の `--settings` で `toolPermission: "request-review"`、`allowNonWorkspaceAccess: false`、`permissions.deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]` を適用します。実測の `Deny > Ask > Allow` 優先規則により、ユーザーの保存済み設定に `permissions.allow` があってもワークスペースへの書き込み・シェル実行・MCP・URL 実行を拒否しつつ、`read_file` による読み取りを許可します（既存の `deny` / `ask` ルールも有効です）。対応バージョンを確認できない場合や、この `--settings` を構築できない場合は依頼の開始前にエラーになります。
+  - `--perm read-only`（既定）では `--disable-slash-commands`（あわせて `--mode plan` を渡しますが、`--disable-slash-commands` 併用時は `--mode plan` 自体は効かないため実際の制御は `--settings` 側で行います）に加え、呼び出し単位の `--settings` で `toolPermission: "request-review"`、`allowNonWorkspaceAccess: false`、`permissions.deny: ["write_file(*)", "command(*)", "mcp(*)", "execute_url(*)"]` を適用します。実測の `Deny > Ask > Allow` 優先規則により、ユーザーの保存済み設定に `permissions.allow` があってもワークスペースへの書き込み・シェル実行・MCP・URL 実行を拒否しつつ、`read_file` による読み取りを許可します（既存の `deny` / `ask` ルールも有効です）。対応バージョンを確認できない場合や、この `--settings` を構築できない場合は依頼の開始前にエラーになります。
   - `--perm edit` では `--mode accept-edits` と `toolPermission: "request-review"`・`allowNonWorkspaceAccess: false` を指定し、ワークスペース内の編集を許可しつつ、保存済み設定の確認一括省略プリセット（`always-proceed` 等）の継承を防ぎます。`--mode auto` や `--dangerously-skip-permissions` は一切生成しません。
 - **認証モード別の経路とヘッドレス実行時の接続先**:
   - `auth = "subscription"` では呼び出し単位の `--settings` に `"modelProvider":""` を設定して公式アカウント経路を選択し、子プロセス環境から `GEMINI_API_KEY` / `GOOGLE_API_KEY` を除去します（`~/.gemini/antigravity-cli/settings.json` は読み書きしません）。事前に `subcli login agy` でログイン済みであることを前提とします。
@@ -313,6 +315,28 @@ subcli chain \
 
 ---
 
+### 3.9 `subcli status` — サブスクリプション利用枠の確認
+
+各プロバイダのサブスクリプション利用枠（5 時間枠・7 日枠）の使用率とリセットまでの残時間を一覧表示します。Codex と agy は公式 CLI（Codex の `app-server` stdio JSON-RPC / agy の `usage --json`）から取得し、Claude は公式 statusline 経由で `subcli status record-claude` が保存したローカルスナップショットを表示します。
+
+```bash
+# 人間向けの表形式で表示
+subcli status
+
+# 機械処理向けに schema_version=1 の JSON を標準出力へ出力
+subcli status --json
+
+# Claude Code の公式 statusline JSON を標準入力から受け取って保存
+printf '%s' "$usage_payload" | subcli status record-claude
+```
+
+#### 主なフラグ・サブコマンド
+- `--json`: 利用枠と取得状態を単一の JSON オブジェクト（`schema_version: 1`）で標準出力へ出力します（表形式の `USED` は使用率、`--json` の `remaining_percent` は残量です）。
+- `record-claude`: Claude Code の statusline ペイロードから `rate_limits`（`five_hour` / `seven_day`）のみを抽出して `$XDG_STATE_HOME/subcli/claude-usage.json`（`0600`）へ原子的に保存します。設定方法は [README.md](README.md#claude-code-の-statusline-を接続する) を参照してください。
+- 照会や保存に失敗した場合の診断詳細（シークレット自動マスク済み）は `$XDG_STATE_HOME/subcli/subcli.log` に記録されます。
+
+---
+
 ## 4. 設定ファイルと保存データ
 
 設定ファイルを作成しなくても、デフォルト設定（全プロバイダ `auth = "subscription"`、`max_concurrency = 2`）でそのまま動作します。
@@ -352,6 +376,7 @@ max_concurrency = 2
 | 設定ファイル | `$XDG_CONFIG_HOME/subcli/config.toml` | 任意 | 認証モード・同時実行上限などの設定 |
 | セッション DB | `$XDG_DATA_HOME/subcli/sessions.db`（既定 `~/.local/share/subcli/sessions.db`） | `0600` | セッションメタデータのみ（トークン非保存） |
 | 動作ログ | `$XDG_STATE_HOME/subcli/subcli.log`（既定 `~/.local/state/subcli/subcli.log`） | `0600` | 実行ログ（API キー・トークン類は自動マスク） |
+| Claude 利用枠キャッシュ | `$XDG_STATE_HOME/subcli/claude-usage.json`（既定 `~/.local/state/subcli/claude-usage.json`） | `0600` | statusline から受信した `rate_limits` のみ（トークン・会話内容非保存） |
 
 ---
 

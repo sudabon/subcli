@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sudabon/subcli/internal/config"
+	"github.com/sudabon/subcli/internal/logging"
 	"github.com/sudabon/subcli/internal/provider"
 )
 
@@ -23,9 +24,10 @@ func TestStatusJSON_PartialFailurePreservesZeroAndMissingWindows(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fixtures := filepath.Join(testRepoRoot(t), "testdata", "usage")
 	codexEnv, agyEnv := filepath.Join(t.TempDir(), "codex-env"), filepath.Join(t.TempDir(), "agy-env")
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr, logBuf bytes.Buffer
 	deps := testDeps(t)
 	deps.Stdout, deps.Stderr = &stdout, &stderr
+	deps.Logger = logging.NewWriter(&logBuf)
 	deps.Environ = func() []string {
 		return append(fakeCLIEnv(),
 			"FAKE_CLI_RECORD_ENV="+codexEnv,
@@ -75,6 +77,9 @@ func TestStatusJSON_PartialFailurePreservesZeroAndMissingWindows(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "agy") || strings.Contains(stderr.String(), "Please sign in to view account usage") {
 		t.Fatalf("expected a sanitized agy diagnostic: %q", stderr.String())
+	}
+	if !strings.Contains(logBuf.String(), "status probe failed") || !strings.Contains(logBuf.String(), "login_required") {
+		t.Errorf("expected failed status probe details in logger, got:\n%s", logBuf.String())
 	}
 	for path, forbidden := range map[string][]string{
 		codexEnv: {"OPENAI_API_KEY="}, agyEnv: {"GEMINI_API_KEY=", "AGY_ACCOUNT="},
@@ -305,6 +310,21 @@ func TestStatusCommandErrors(t *testing.T) {
 		cmd.SetArgs([]string{"status", "--json"})
 		if err := cmd.Execute(); !errors.Is(err, io.ErrClosedPipe) {
 			t.Fatalf("expected output error, got %v", err)
+		}
+	})
+	t.Run("record-claude logs malformed input error", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		var logBuf bytes.Buffer
+		deps := testDeps(t)
+		deps.Logger = logging.NewWriter(&logBuf)
+		deps.Stdin = strings.NewReader(`{"rate_limits":{"five_hour":{"used_percentage":"bad"}}}`)
+		cmd := NewRootCmd(deps)
+		cmd.SetArgs([]string{"status", "record-claude"})
+		if err := cmd.Execute(); err == nil {
+			t.Fatal("expected error for malformed rate_limits")
+		}
+		if !strings.Contains(logBuf.String(), "status record-claude failed") {
+			t.Errorf("expected record-claude failure in log, got:\n%s", logBuf.String())
 		}
 	})
 }

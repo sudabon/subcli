@@ -57,3 +57,55 @@ func TestRunAgyReportsVersionDeadlineAndUsesHeadlessEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultRunCaptureVsStdoutOnlyOnSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell wrapper")
+	}
+
+	// Simulates `codex login status` exiting 0 with status message on stderr and empty stdout.
+	out, err := defaultRunCapture(t.Context(), "/bin/sh", []string{"-c", "echo 'Logged in using ChatGPT' >&2"}, fakeCLIEnv())
+	if err != nil {
+		t.Fatalf("defaultRunCapture error: %v", err)
+	}
+	if out != "Logged in using ChatGPT" {
+		t.Errorf("defaultRunCapture = %q, want %q", out, "Logged in using ChatGPT")
+	}
+
+	// Version preflight uses stdout-only capture on success so unrelated stderr warnings do not break semver parsing.
+	verOut, err := defaultRunCaptureStdout(t.Context(), "/bin/sh", []string{"-c", "echo 'warning: update available' >&2; echo '1.5.21'"}, fakeCLIEnv())
+	if err != nil {
+		t.Fatalf("defaultRunCaptureStdout error: %v", err)
+	}
+	if verOut != "1.5.21" {
+		t.Errorf("defaultRunCaptureStdout = %q, want %q", verOut, "1.5.21")
+	}
+}
+
+func TestRunAgyEnforcesInternalVersionCheckTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell CLI fixtures")
+	}
+	origTimeout := versionCheckTimeout
+	versionCheckTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { versionCheckTimeout = origTimeout })
+
+	deps := testDeps(t)
+	deps.Environ = func() []string {
+		return provider.SetEnv(fakeCLIEnv(), "FAKE_CLI_AGY_VERSION_SLEEP_SEC", "5")
+	}
+
+	start := time.Now()
+	cmd := NewRootCmd(deps)
+	cmd.SetArgs([]string{"run", "agy", "--no-store", "hello"})
+	err := cmd.Execute()
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("version check did not honor internal timeout: took %s", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if !strings.Contains(err.Error(), "タイムアウト") || !strings.Contains(err.Error(), "1.5.20") {
+		t.Errorf("err = %v, want timeout and 1.5.20 guidance", err)
+	}
+}

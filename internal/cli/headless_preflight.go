@@ -13,7 +13,7 @@ import (
 	"github.com/sudabon/subcli/internal/provider"
 )
 
-const versionCheckTimeout = 5 * time.Second
+var versionCheckTimeout = 5 * time.Second
 
 func validateHeadlessVersion(
 	ctx context.Context,
@@ -30,7 +30,11 @@ func validateHeadlessVersion(
 	verCtx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 	defer cancel()
 
-	out, err := deps.RunCapture(verCtx, binPath, []string{"--version"}, provider.HeadlessChildEnv(prov, baseEnv, auth))
+	capture := deps.RunCaptureStdout
+	if capture == nil {
+		capture = deps.RunCapture
+	}
+	out, err := capture(verCtx, binPath, []string{"--version"}, provider.HeadlessChildEnv(prov, baseEnv, auth))
 	if ctxErr := verCtx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
