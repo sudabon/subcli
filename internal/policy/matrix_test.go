@@ -12,7 +12,7 @@ import (
 func TestPolicyMatrix(t *testing.T) {
 	providers := []string{"claude", "codex", "agy"}
 	authModes := []provider.AuthMode{provider.AuthSubscription, provider.AuthAPIKey}
-	ops := []Op{OpLogin, OpOpen, OpRun, OpResume, OpCompare, OpChain}
+	ops := []Op{OpLogin, OpOpen, OpRun, OpResume, OpCompare, OpChain, OpStatus}
 	contexts := []struct {
 		name string
 		cc   CallContext
@@ -27,6 +27,8 @@ func TestPolicyMatrix(t *testing.T) {
 
 	expectedAllow := func(prov string, auth provider.AuthMode, op Op, cc CallContext) bool {
 		switch {
+		case op == OpStatus:
+			return auth == provider.AuthSubscription && (prov == "codex" || prov == "agy")
 		case auth == provider.AuthAPIKey && op == OpLogin:
 			return false
 		case prov == "claude" || prov == "codex" || prov == "agy":

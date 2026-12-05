@@ -32,7 +32,7 @@
 - **各公式 CLI で各自がログインすること**: `subcli` は独自認証フローを持たず、各公式 CLI（`claude` / `codex` / `agy`）の正規ログイン手順をそのまま起動します。利用者はご自身の環境で、各公式 CLI に対してご自身のアカウントでログインしてください。
 - **`subcli` は認証情報に触れないこと**: `subcli` は各公式 CLI の認証ファイル・OAuth トークン・OS キーチェーンを一切読み取り、コピー、保存、仲介しません。
 - **個人利用のローカルツールであること**: `subcli` は単一ユーザー・個人利用のローカル CLI です。サーバ化・HTTP/MCP としての外部公開・複数アカウントの自動切替機能は提供しません。
-- **実行前の規約ガード**: `login`・`open`・`run`・`resume`・`compare`・`chain` は実行前に `internal/policy` の許可マトリクスを通過します。規約上制限された操作は子プロセスを起動せずに拒否します。
+- `login`・`open`・`run`・`resume`・`compare`・`chain` と、`status` の公式 CLI 照会は実行前に `internal/policy` の許可マトリクスを通過します。規約上制限された操作は子プロセスを起動せずに拒否します。
 
 詳細は [docs/COMPLIANCE.md](docs/COMPLIANCE.md) を参照してください。
 
@@ -41,6 +41,7 @@
 | コマンド | 説明 |
 | --- | --- |
 | `subcli doctor` | 各公式 CLI（`claude` / `codex` / `agy`）の検出、バージョン、公式ステータス確認（対応 CLI のみ）、および `docs/COMPLIANCE.md` の規約確認日（30 日以上で警告）を表示します |
+| `subcli status [--json]` | 各プロバイダのサブスクリプションについて、5 時間枠と 7 日枠の使用率・リセットまでの時間を表示します |
 | `subcli login <provider>` | 対象プロバイダの公式ログインコマンドを TTY/stdio 継承で起動し、終了コードのみを表示します |
 | `subcli open <provider> [-- <extra-args>...]` | 対象プロバイダの対話 TUI を起動します（Unix では `syscall.Exec` でプロセス置換、Windows では stdio 継承で待機）。Git が追跡していないローカルの `.subcli/memory/MEMORY.md` があれば自動で共有メモリを接続します |
 | `subcli memory <subcommand>` | リポジトリルート配下の `.subcli/memory/` でエージェント間共有メモリ（`.gitignore` 対象・チーム非共有）を初期化・追記・同期・インポートします |
@@ -51,6 +52,75 @@
 | `subcli chain --steps <p1,p2> --prompt "<prompt>" --then "{{.Prev}}"` | 2〜3 段の処理を順に実行し、前段の出力を次段に渡します |
 
 オプションと使用例は [使い方ガイド](USAGE.md) を参照してください。
+
+## サブスクリプション利用枠
+
+```sh
+subcli status
+subcli status --json
+```
+
+Codex と agy は既存のログインを使って公式 CLI で照会します。agy は Gemini 群と 3p 群を個別に表示します。プランで提供されている枠だけを行として表示し、`auth = "api_key"` のプロバイダは `✕` と `対象外 / APIキーモード` を表示します。照会に失敗したプロバイダがあっても、他のプロバイダの結果を確認できます。
+
+```text
+LANE    WINDOW       GAUGE           USED   RESET  FR  DETAIL
+claude  5h           ▒▒▒▒░░░░░░░░░░   26%   5h00m  ◐   12-05 09:57 受信
+claude  weekly       ░░░░░░░░░░░░░░    0%    4d2h  ◐   12-05 09:57 受信
+codex   5h           ▒▒▒░░░░░░░░░░░   20%   5h00m  ●
+codex   weekly       ▒▒▒▒▒▒▒▒░░░░░░   60%    4d2h  ●
+agy     gemini 5h    ▒▒▒▒▒▒░░░░░░░░   42%   5h00m  ●
+agy     gemini wk    ▒▒▒▒▒▒▒▒░░░░░░   60%    5d2h  ●
+agy     3p 5h        ░░░░░░░░░░░░░░    0%      --  ●
+agy     3p wk        ██████████████  100%    4d2h  ●
+```
+
+一部プロバイダが未受信・未ログインで、Codex が週枠のみの場合の出力例です。
+
+```text
+LANE    WINDOW       GAUGE           USED   RESET  FR  DETAIL
+claude  --                             --      --  ✕   取得できません / 未受信
+codex   weekly       ██████████████  100%    4d2h  ●
+agy     --                             --      --  ✕   取得できません / 要再認証
+```
+
+- **列の意味**:
+  - `LANE`: プロバイダ名（`claude` / `codex` / `agy`）
+  - `WINDOW`: 利用枠（`5h` / `weekly`、agy は `gemini 5h` / `gemini wk` / `3p 5h` / `3p wk`）
+  - `GAUGE`: 14 桁の使用率ゲージ。使用率が 70% 未満は `▒`（緑）、70% 以上 90% 未満は `▓`（黄）、90% 以上は `█`（赤）、残りは `░` で表します。値が得られない行はゲージを描きません
+  - `USED`: **使用率**（`100 - 残量` のパーセント）。値が得られない枠は `--` です（`--json` の `remaining_percent` は**残量**を表すため意味が逆になります）
+  - `RESET`: リセットまでの残時間（`4d2h` / `5h00m` / `12m`、経過済みは `0m`、不明は `--`）
+  - `FR`: 鮮度バッジ。`●` は今回取得した値、`◐` は Claude の前回受信値、`✕` は取得不能または対象外
+  - `DETAIL`: 受信時刻（`MM-DD HH:MM 受信`）、`更新待ち`、取得不能の原因（`取得できません / 要再認証` など）、`対象外 / APIキーモード`
+- **色の制御**: 標準出力が端末かつ環境変数 `NO_COLOR` が空でない値に設定されていない場合のみ色を付けます。`NO_COLOR` 設定時やパイプ・リダイレクト出力では ANSI エスケープシーケンスを出力しません（色なしでも塗り文字の違いで水準を判別できます）。
+- **機械処理**: 表形式は人間向け表示のため、スクリプト等での機械処理には `--json` を使ってください。
+
+`--json` は `schema_version: 1` と `providers.claude`、`providers.codex`、`providers.agy` を持つ単一のオブジェクトを出力します。各プロバイダには `state`、`source`、`observed_at`、`reason`、`windows` があり、各枠には `period`（`5h` / `1w`）、`group`、`remaining_percent`、`resets_at` があります。時刻は RFC 3339 形式です。未提供の枠は配列に含まれず、更新待ちの枠は残量が `null`、使い切った枠は `0` です。照会エラーの詳細は `reason` と標準エラーで確認できます。一覧を出力できた場合の終了コードは 0 です。
+
+### Claude Code の statusline を接続する
+
+現在の statusline コマンドが `ccstatusline` の場合は、次のスクリプトを `~/.local/bin/subcli-statusline.sh` に保存します。最後の行の `ccstatusline` には、普段使っている表示コマンドを指定してください。
+
+```sh
+#!/bin/sh
+# 終端の印を使い、コマンド置換で入力末尾の改行が失われるのを防ぎます。
+usage_payload=$(cat && printf '.') || exit 1
+usage_payload=${usage_payload%.}
+printf '%s' "$usage_payload" | subcli status record-claude || :
+printf '%s' "$usage_payload" | ccstatusline
+```
+
+Claude Code のユーザー設定 `~/.claude/settings.json` で、既存の `statusLine.command` をこのスクリプトに向けます。`CLAUDE_CONFIG_DIR` を設定している場合は、その設定ディレクトリの `settings.json` を使用します。
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "sh \"$HOME/.local/bin/subcli-statusline.sh\""
+  }
+}
+```
+
+`subcli status` には、Claude Code の最初の API 応答後に statusline が受け取った利用枠が `◐` と受信時刻（`MM-DD HH:MM 受信`）付きで表示されます。最初の受信前は `✕` と `取得できません / 未受信`、枠のリセット後は新しい値を受け取るまで `◐`・`USED` `--`（ゲージなし）・`更新待ち` と表示されます。スナップショットは `$XDG_STATE_HOME/subcli/claude-usage.json`（未設定時は `~/.local/state/subcli/claude-usage.json`）に保存されます。 [Claude Code の statusline 仕様](https://code.claude.com/docs/en/statusline#rate-limit-usage)
 
 ## 設定ファイル
 

@@ -51,6 +51,7 @@ var policyMatrix = map[matrixKey]matrixRule{
 	{"codex", provider.AuthSubscription, OpResume}:  {Allow: true},
 	{"codex", provider.AuthSubscription, OpCompare}: {Allow: true},
 	{"codex", provider.AuthSubscription, OpChain}:   {Allow: true},
+	{"codex", provider.AuthSubscription, OpStatus}:  {Allow: true},
 
 	// codex (api_key)
 	{"codex", provider.AuthAPIKey, OpLogin}: {
@@ -74,6 +75,7 @@ var policyMatrix = map[matrixKey]matrixRule{
 	{"agy", provider.AuthSubscription, OpResume}:  {Allow: true},
 	{"agy", provider.AuthSubscription, OpCompare}: {Allow: true},
 	{"agy", provider.AuthSubscription, OpChain}:   {Allow: true},
+	{"agy", provider.AuthSubscription, OpStatus}:  {Allow: true},
 
 	// agy (api_key)
 	{"agy", provider.AuthAPIKey, OpLogin}: {

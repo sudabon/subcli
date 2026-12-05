@@ -158,6 +158,7 @@ func NewRootCmd(deps Deps) *cobra.Command {
 
 	root.AddCommand(
 		newDoctorCmd(&deps),
+		newStatusCmd(&deps),
 		newLoginCmd(&deps),
 		newOpenCmd(&deps),
 		newMemoryCmd(&deps),

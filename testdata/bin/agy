@@ -44,6 +44,28 @@ if [ -n "$record_cwd" ]; then
     pwd > "$record_cwd"
 fi
 
+if [ "${1:-}" = "usage" ]; then
+    [ "$#" -eq 2 ] || exit 2
+    case "$2" in
+        --help)
+            if [ "${FAKE_CLI_AGY_USAGE_UNSUPPORTED:-}" = "1" ]; then
+                printf '%s\n' 'Usage: agy [prompt]' '  --json' >&2
+            else
+                printf '%s\n' 'Usage: agy usage [flags]' '  --json   Shorthand for --output-format json' >&2
+            fi
+            ;;
+        --json)
+            if [ -n "${FAKE_CLI_AGY_USAGE_ERROR:-}" ]; then
+                cat "$FAKE_CLI_AGY_USAGE_ERROR" >&2
+                exit 1
+            fi
+            cat "$FAKE_CLI_AGY_USAGE_FIXTURE"
+            ;;
+        *) exit 2 ;;
+    esac
+    exit 0
+fi
+
 emit_soft_deny() {
     if [ -n "${FAKE_CLI_AGY_SOFT_DENY_ACTIONS:-}" ]; then
         old_ifs="$IFS"
